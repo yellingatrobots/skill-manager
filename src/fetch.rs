@@ -38,6 +38,14 @@ pub fn commit_of(coordinate: &str) -> Option<&str> {
     coordinate.strip_prefix("git:")
 }
 
+/// A full object name, as `git rev-parse` prints it: SHA-1 or SHA-256 in hex.
+pub fn is_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
 /// Checks out `git_ref`, or the source's declared intent when `None`.
 pub fn checkout(source: &Source, git_ref: Option<&str>) -> Result<Checkout> {
     let url = match &source.transport {
@@ -224,5 +232,14 @@ mod tests {
     fn coordinates_round_trip() {
         assert_eq!(commit_of(&git_coordinate("abc123")), Some("abc123"));
         assert_eq!(commit_of("sha256:aa"), None);
+    }
+
+    #[test]
+    fn a_commit_id_is_forty_or_sixty_four_lowercase_hex_digits() {
+        assert!(is_commit_id(&"a1".repeat(20)));
+        assert!(is_commit_id(&"a1".repeat(32)));
+        assert!(!is_commit_id("abc123"));
+        assert!(!is_commit_id(&"A1".repeat(20)));
+        assert!(!is_commit_id(&format!("--upload-pack={}", "a".repeat(26))));
     }
 }

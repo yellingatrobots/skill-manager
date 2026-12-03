@@ -199,6 +199,9 @@ fn build_source(source_id: &str, raw: RawSource) -> Result<Source> {
             "source `{source_id}` sets `ref`, which only applies to git and github sources"
         )));
     }
+    if let Some(git_ref) = &raw.git_ref {
+        reject_option_shape(source_id, "ref", git_ref)?;
+    }
     if raw.dir.is_some() && matches!(transport, Transport::WellKnown { .. }) {
         return Err(invalid(format!(
             "source `{source_id}` sets `dir`, which does not apply to well_known sources"
@@ -227,7 +230,10 @@ fn build_transport(source_id: &str, key: &str, value: String) -> Result<Transpor
         )));
     }
     match key {
-        "git" => Ok(Transport::Git { url: value }),
+        "git" => {
+            reject_option_shape(source_id, key, &value)?;
+            Ok(Transport::Git { url: value })
+        }
         "github" => {
             validate_github_shorthand(source_id, &value)?;
             Ok(Transport::GitHub {
@@ -248,6 +254,16 @@ fn build_transport(source_id: &str, key: &str, value: String) -> Result<Transpor
         }),
         _ => unreachable!("transport keys are enumerated above"),
     }
+}
+
+/// A value handed to `git` as an argument must not read as one of its options.
+fn reject_option_shape(source_id: &str, key: &str, value: &str) -> Result<()> {
+    if value.is_empty() || value.starts_with('-') {
+        return Err(invalid(format!(
+            "source `{source_id}` has a `{key}` that is empty or starts with `-`: {value}"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_source_id(source_id: &str) -> Result<()> {
@@ -340,6 +356,20 @@ mod tests {
 
     fn error(text: &str) -> String {
         Manifest::parse(text).unwrap_err().to_string()
+    }
+
+    /// `ref` and `git` become arguments to the git client, where a leading
+    /// `-` would be read as an option such as `--upload-pack=<command>`.
+    #[test]
+    fn rejects_a_ref_or_git_url_shaped_like_an_option() {
+        let message =
+            error("version = 1\n[sources.mp]\ngithub = \"o/r\"\nref = \"--upload-pack=x\"\n");
+        assert!(message.contains("`ref`"), "{message}");
+        let message = error("version = 1\n[sources.mp]\ngit = \"--upload-pack=x\"\n");
+        assert!(message.contains("`git`"), "{message}");
+        assert!(
+            error("version = 1\n[sources.mp]\ngithub = \"o/r\"\nref = \"\"\n").contains("`ref`")
+        );
     }
 
     #[test]

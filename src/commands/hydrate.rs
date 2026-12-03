@@ -80,6 +80,9 @@ fn hydrate_git(
     store: &Store,
     report: &mut HydrateReport,
 ) -> Result<()> {
+    if source.url.starts_with('-') {
+        return Err(Error::Lock(format!("url `{}` starts with `-`", source.url)));
+    }
     // Skills may sit at different commits, so one checkout per coordinate.
     let mut by_coordinate: BTreeMap<&str, Vec<&(&String, &LockedSkill, Digest)>> = BTreeMap::new();
     for entry in missing {
@@ -90,7 +93,8 @@ fn hydrate_git(
     }
 
     for (coordinate, entries) in by_coordinate {
-        let Some(commit) = fetch::commit_of(coordinate) else {
+        // The commit is an argument to the git client: only a full object name.
+        let Some(commit) = fetch::commit_of(coordinate).filter(|c| fetch::is_commit_id(c)) else {
             report
                 .failures
                 .push(format!("{source_id}: unusable coordinate `{coordinate}`"));
@@ -325,6 +329,43 @@ mod tests {
                 .iter()
                 .any(|f| f.contains("not a valid skill name"))
         );
+    }
+
+    /// A locked coordinate reaches the git client as an argument, so anything
+    /// but a full commit id is reported before git runs.
+    #[test]
+    fn a_coordinate_that_is_not_a_commit_id_never_reaches_git() {
+        let (home, _upstream) = locked_home();
+        fsx::remove_tree(&home.paths.store).unwrap();
+        let marker = home.path().join("marker");
+        let hostile = format!(
+            "coordinate = \"git:--upload-pack=touch {}; git-upload-pack\"",
+            marker.display()
+        );
+        let lock = fs::read_to_string(&home.paths.lock).unwrap();
+        let doctored: String = lock
+            .lines()
+            .map(|line| {
+                if line.starts_with("coordinate = ") {
+                    hostile.as_str()
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        write_lock(&home, &doctored);
+
+        let report = run(&home.paths).unwrap();
+
+        assert!(report.added.is_empty());
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.contains("unusable coordinate"))
+        );
+        assert!(!marker.exists());
     }
 
     #[test]

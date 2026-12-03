@@ -6,6 +6,15 @@ use std::process::Command;
 
 /// Fetches `git_ref` (or the remote default) into `dest` and returns the commit.
 pub fn fetch_into(url: &str, git_ref: Option<&str>, dest: &Path) -> Result<String> {
+    // Both become arguments; the manifest and lock readers reject option shapes.
+    assert!(
+        !url.starts_with('-'),
+        "a git url must not read as an option"
+    );
+    assert!(
+        git_ref.is_none_or(|git_ref| !git_ref.starts_with('-')),
+        "a git ref must not read as an option"
+    );
     std::fs::create_dir_all(dest).at(dest)?;
     run(dest, &["init", "--quiet"])?;
     run(dest, &["remote", "add", "origin", url])?;
@@ -139,6 +148,18 @@ mod tests {
         assert_eq!(
             fs::read_to_string(checkout.join("SKILL.md")).unwrap(),
             "one"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "must not read as an option")]
+    fn a_ref_shaped_like_an_option_is_a_programmer_error() {
+        let upstream = origin(&[("SKILL.md", "one")]);
+        let dest = TempDir::new().unwrap();
+        let _ = fetch_into(
+            upstream.path().to_str().unwrap(),
+            Some("--upload-pack=true"),
+            &dest.path().join("c"),
         );
     }
 
