@@ -4,6 +4,11 @@ use crate::error::{Error, IoContext, Result};
 use std::path::Path;
 use std::process::Command;
 
+/// Aborts an HTTP transfer that moves under one byte a second for five minutes;
+/// git's own default waits forever. `GIT_HTTP_LOW_SPEED_*` still override it.
+/// SSH transfers are bounded only by the user's ssh configuration.
+const STALLED_TRANSFER: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=300"];
+
 /// Fetches `git_ref` (or the remote default) into `dest` and returns the commit.
 pub fn fetch_into(url: &str, git_ref: Option<&str>, dest: &Path) -> Result<String> {
     // Both become arguments; the manifest and lock readers reject option shapes.
@@ -20,14 +25,15 @@ pub fn fetch_into(url: &str, git_ref: Option<&str>, dest: &Path) -> Result<Strin
     run(dest, &["remote", "add", "origin", url])?;
 
     let wanted = git_ref.unwrap_or("HEAD");
-    if run(
-        dest,
+    let shallow = [
+        &STALLED_TRANSFER[..],
         &["fetch", "--quiet", "--depth", "1", "origin", wanted],
-    )
-    .is_err()
-    {
+    ]
+    .concat();
+    if run(dest, &shallow).is_err() {
         // Servers that refuse a shallow fetch of a bare commit still serve everything.
-        run(dest, &["fetch", "--quiet", "origin"])
+        let full = [&STALLED_TRANSFER[..], &["fetch", "--quiet", "origin"]].concat();
+        run(dest, &full)
             .map_err(|error| Error::Git(format!("{url}: cannot fetch `{wanted}`: {error}")))?;
         run(dest, &["checkout", "--quiet", "--detach", wanted])
             .map_err(|error| Error::Git(format!("{url}: cannot check out `{wanted}`: {error}")))?;
