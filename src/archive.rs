@@ -4,6 +4,7 @@ use crate::error::{Error, IoContext, Result};
 use flate2::read::GzDecoder;
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 /// What one archive may expand to. The download is capped at 64 MiB compressed
@@ -65,6 +66,15 @@ fn extract_tar_gz_within(bytes: &[u8], dest: &Path, extracted_bytes_max: u64) ->
             .read_to_end(&mut contents)
             .map_err(|error| Error::Archive(format!("{}: {error}", path.display())))?;
         fs::write(&destination, contents).at(&destination)?;
+        // The executable bit is part of a skill's content digest (ADR-0012).
+        let mode = entry
+            .header()
+            .mode()
+            .map_err(|error| Error::Archive(format!("{}: {error}", path.display())))?;
+        if mode & 0o111 != 0 {
+            fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))
+                .at(&destination)?;
+        }
     }
     Ok(())
 }
@@ -203,6 +213,34 @@ mod tests {
         assert!(extract_tar_gz_within(&tar_gz(&many), dir.path(), 4 * HEADER_BYTES).is_err());
         let dir = TempDir::new().unwrap();
         extract_tar_gz_within(&tar_gz(&many), dir.path(), 5 * HEADER_BYTES).unwrap();
+    }
+
+    /// Scripts a skill ships must stay runnable: extraction used to write
+    /// every file without the executable bit.
+    #[test]
+    fn keeps_the_executable_bit_and_nothing_else_of_the_mode() {
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        for (path, mode) in [("run.sh", 0o700), ("SKILL.md", 0o666)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append_data(&mut header, path, &b"x"[..]).unwrap();
+        }
+        let bytes = builder.into_inner().unwrap().finish().unwrap();
+        let dir = TempDir::new().unwrap();
+
+        extract_tar_gz(&bytes, dir.path()).unwrap();
+
+        let mode = |name: &str| {
+            fs::metadata(dir.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("run.sh"), 0o755);
+        assert_eq!(mode("SKILL.md") & 0o111, 0);
     }
 
     #[test]
