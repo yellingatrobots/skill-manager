@@ -144,6 +144,8 @@ pub fn install_archive(bytes: &[u8], name: &str, root: &Path) -> Result<()> {
         fs::rename(&skill_root, &destination).at(&destination)?;
         crate::fsx::remove_tree(&raw)?;
     }
+    assert!(destination.is_dir(), "the skill sits under its index name");
+    assert!(!raw.exists(), "nothing but the skill is left to walk");
     Ok(())
 }
 

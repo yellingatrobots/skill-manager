@@ -94,7 +94,15 @@ impl Lock {
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
-        fsx::write_atomic(path, self.render().as_bytes())
+        let rendered = self.render();
+        // Read back before it replaces the old one: a lock that cannot be
+        // parsed would stop every later command.
+        assert_eq!(
+            Lock::parse(&rendered).ok().as_ref(),
+            Some(self),
+            "a rendered lock reads back as itself"
+        );
+        fsx::write_atomic(path, rendered.as_bytes())
     }
 
     pub fn render(&self) -> String {

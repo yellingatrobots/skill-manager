@@ -79,6 +79,10 @@ pub fn parse_index(json: &str) -> Result<Index> {
         });
     }
     reject_duplicate_names(&mut index);
+    assert!(
+        index.entries.iter().all(|entry| is_valid_name(&entry.name)),
+        "an index entry to fetch has the skill-name shape"
+    );
     Ok(index)
 }
 

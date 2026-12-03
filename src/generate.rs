@@ -77,7 +77,16 @@ impl Deployable {
         for (key, value) in self.metadata() {
             doc.frontmatter.set_in(METADATA, key, value);
         }
-        doc.render()
+        let rendered = doc.render();
+        // Written and read back: harnesses find the skill by this name.
+        let reread = SkillDoc::parse(&rendered);
+        assert!(reread.is_ok(), "a generated SKILL.md parses");
+        assert_eq!(
+            reread.map(|doc| doc.name().to_string()).ok(),
+            Some(self.deployed_name()),
+            "a generated SKILL.md carries the deployed name"
+        );
+        rendered
     }
 
     /// The provenance keys, in `INJECTED_KEYS` order. Empty values are omitted.
@@ -98,7 +107,20 @@ impl Deployable {
     }
 
     pub fn write_into(&self, generation_root: &Path) -> Result<()> {
-        let destination = generation_root.join(self.deployed_name());
+        let name = self.deployed_name();
+        assert!(
+            crate::skill::is_valid_name(&name),
+            "a deployed name has the skill-name shape"
+        );
+        assert!(
+            name.len() <= MAX_NAME_LENGTH,
+            "a deployed name fits the spec limit"
+        );
+        let destination = generation_root.join(name);
+        assert!(
+            !destination.exists(),
+            "each deployed name is written once per generation"
+        );
         self.tree.materialize_into(&destination)?;
         let skill_file = destination.join(SKILL_FILE);
         fs::write(&skill_file, self.rendered_skill_file()).at(&skill_file)
@@ -115,6 +137,7 @@ pub fn write_builtin(generation_root: &Path) -> Result<()> {
 
 /// Builds a complete generation under `root`, which must not already exist.
 pub fn build(root: &Path, deployables: &[Deployable]) -> Result<()> {
+    assert!(!root.exists(), "a generation is built from nothing");
     fs::create_dir_all(root).at(root)?;
     for deployable in deployables {
         deployable.write_into(root)?;

@@ -61,8 +61,14 @@ pub fn replace_symlink_atomic(link: &Path, target: &Path) -> Result<()> {
         link.file_name().unwrap_or_default().to_string_lossy()
     ));
     let _ = fs::remove_file(&staged);
+    assert!(staged != link, "the staging name differs from the link's");
     std::os::unix::fs::symlink(target, &staged).at(&staged)?;
-    fs::rename(&staged, link).at(link)
+    fs::rename(&staged, link).at(link)?;
+    assert!(
+        fs::read_link(link).is_ok_and(|points_at| points_at == target),
+        "a replaced link points at its new target"
+    );
+    Ok(())
 }
 
 /// Recursively makes a tree read-only, deepest entries first. A symlink is
@@ -110,7 +116,12 @@ pub fn remove_tree(path: &Path) -> Result<()> {
         Ok(_) => {}
     }
     make_writable(path)?;
-    fs::remove_dir_all(path).at(path)
+    fs::remove_dir_all(path).at(path)?;
+    assert!(
+        fs::symlink_metadata(path).is_err(),
+        "a removed tree is gone"
+    );
+    Ok(())
 }
 
 fn set_mode(path: &Path, mode: u32) -> Result<()> {

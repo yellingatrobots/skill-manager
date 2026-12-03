@@ -47,6 +47,14 @@ fn extract_tar_gz_within(bytes: &[u8], dest: &Path, extracted_bytes_max: u64) ->
 
         let kind = entry.header().entry_type();
         let destination = dest.join(&relative);
+        assert!(
+            destination.starts_with(dest),
+            "an extracted path stays under the destination"
+        );
+        assert!(
+            destination != dest,
+            "an extracted path is below the destination"
+        );
         if kind.is_pax_global_extensions() {
             // Archive-wide metadata, such as the commit `git archive` records.
             continue;
@@ -130,6 +138,12 @@ fn safe_relative_path(path: &Path) -> Result<PathBuf> {
             "archive entry has an empty path".to_string(),
         ));
     }
+    assert!(
+        relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_))),
+        "a safe path is made of plain names only"
+    );
     Ok(relative)
 }
 

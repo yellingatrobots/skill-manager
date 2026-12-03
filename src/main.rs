@@ -28,5 +28,7 @@ fn main() -> std::process::ExitCode {
             cli::EXIT_ABORTED
         }
     };
-    std::process::ExitCode::from(code as u8)
+    let code = u8::try_from(code).expect("exit codes are 0, 1, or 2");
+    assert!(code <= 2, "exit codes are 0, 1, or 2");
+    std::process::ExitCode::from(code)
 }

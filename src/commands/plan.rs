@@ -80,6 +80,12 @@ pub fn build(manifest: &Manifest, lock: &Lock, store: &Store) -> Result<Plan> {
     }
     plan.deployables.sort_by_key(Deployable::deployed_name);
     reject_oversized_names(&mut plan);
+    assert!(
+        plan.deployables
+            .windows(2)
+            .all(|pair| pair[0].deployed_name() < pair[1].deployed_name()),
+        "a plan deploys each name once, in order"
+    );
     Ok(plan)
 }
 
@@ -100,6 +106,10 @@ fn reject_oversized_names(plan: &mut Plan) {
 }
 
 fn add_remote(source: &Source, lock: &Lock, store: &Store, plan: &mut Plan) -> Result<()> {
+    assert!(
+        !source.transport.is_local(),
+        "a remote source has a lock entry"
+    );
     let Some(locked) = lock.sources.get(&source.source_id) else {
         return Ok(());
     };
@@ -145,6 +155,10 @@ fn add_remote(source: &Source, lock: &Lock, store: &Store, plan: &mut Plan) -> R
 }
 
 fn add_local(source: &Source, plan: &mut Plan) -> Result<()> {
+    assert!(
+        source.transport.is_local(),
+        "a local source is read from disk"
+    );
     let root = fetch::local_root(source)?;
     let discovery = skill::discover(&root, source.dir.as_deref())?;
     for invalid in &discovery.invalid {

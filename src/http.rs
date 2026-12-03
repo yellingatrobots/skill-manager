@@ -25,12 +25,17 @@ pub fn get(url: &str) -> Result<Vec<u8>> {
         .header("user-agent", USER_AGENT)
         .call()
         .map_err(|error| Error::Network(format!("GET {url}: {error}")))?;
-    response
+    let body = response
         .body_mut()
         .with_config()
         .limit(BODY_BYTES_MAX)
         .read_to_vec()
-        .map_err(|error| Error::Network(format!("GET {url}: {error}")))
+        .map_err(|error| Error::Network(format!("GET {url}: {error}")))?;
+    assert!(
+        u64::try_from(body.len()).is_ok_and(|length| length <= BODY_BYTES_MAX),
+        "a body is read within its limit"
+    );
+    Ok(body)
 }
 
 pub fn get_string(url: &str) -> Result<String> {

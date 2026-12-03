@@ -317,6 +317,15 @@ fn merge(
         });
     }
     sources.extend(staged);
+    if source_id.is_none() {
+        assert!(
+            sources.keys().all(|locked| manifest
+                .sources
+                .get(locked)
+                .is_some_and(|source| !source.transport.is_local())),
+            "a full update locks exactly the manifest's remote sources"
+        );
+    }
     Lock { sources }
 }
 

@@ -22,6 +22,7 @@ pub fn add_skill(text: &str, source_id: &str, skill: &str) -> Result<Edit> {
         return Ok(Edit::Unchanged);
     }
     array.push(skill);
+    assert!(contains(array, skill), "an added skill is selected");
     Ok(Edit::Changed(document.to_string()))
 }
 
@@ -32,6 +33,10 @@ pub fn remove_skill(text: &str, source_id: &str, skill: &str) -> Result<Edit> {
         return Ok(Edit::Unchanged);
     };
     array.remove(index);
+    assert!(
+        !contains(array, skill),
+        "a removed skill is no longer selected"
+    );
     tidy_after_removal(array, index);
     Ok(Edit::Changed(document.to_string()))
 }

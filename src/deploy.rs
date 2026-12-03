@@ -42,6 +42,11 @@ impl<'a> Deployment<'a> {
             .iter()
             .map(Deployable::deployed_name)
             .collect::<BTreeSet<_>>();
+        assert_eq!(
+            names.len(),
+            deployables.len(),
+            "every deployable has its own deployed name"
+        );
         let names = expected_names(names);
 
         let mut targets = Vec::new();
@@ -83,6 +88,10 @@ impl<'a> Deployment<'a> {
 
     fn switch_current(&self, generation: &Digest) -> Result<bool> {
         let destination = self.paths.generation(generation);
+        assert!(
+            destination.is_dir(),
+            "current only ever points at a complete generation"
+        );
         if fs::read_link(&self.paths.current).is_ok_and(|current| current == destination) {
             return Ok(false);
         }
@@ -107,6 +116,11 @@ impl<'a> Deployment<'a> {
                 continue;
             }
             if !expected.contains(&name) {
+                // Checked where it is used: only a link is ever deleted (ADR-0009).
+                assert!(
+                    fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_symlink()),
+                    "only a symlink is removed from a target"
+                );
                 fs::remove_file(&path).at(&path)?;
                 report.removed.push(name);
             }
@@ -148,6 +162,10 @@ impl<'a> Deployment<'a> {
             for generation in fs::read_dir(&algorithm).at(&algorithm)? {
                 let generation = generation.at(&algorithm)?.path();
                 if generation != kept {
+                    assert!(
+                        generation.starts_with(&self.paths.generations),
+                        "only generations are pruned"
+                    );
                     fsx::remove_tree(&generation)?;
                 }
             }

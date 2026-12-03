@@ -127,6 +127,20 @@ fn discover_from(root: &Path, dir: Option<&str>, root_name: Option<&str>) -> Res
     reject_duplicate_names(&start, &mut discovery, &locations);
     discovery.skills.sort_by(|a, b| a.name.cmp(&b.name));
     discovery.invalid.sort_by(|a, b| a.name.cmp(&b.name));
+    assert!(
+        discovery
+            .skills
+            .windows(2)
+            .all(|pair| pair[0].name < pair[1].name),
+        "a discovered skill name is unique within its source"
+    );
+    assert!(
+        discovery
+            .skills
+            .iter()
+            .all(|skill| is_valid_name(&skill.name)),
+        "a discovered skill has the skill-name shape"
+    );
     Ok(discovery)
 }
 

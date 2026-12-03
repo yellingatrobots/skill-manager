@@ -65,6 +65,12 @@ impl Tree {
         let mut files = Vec::new();
         collect(root, root, &mut files)?;
         files.sort_by(|a, b| a.rel.as_bytes().cmp(b.rel.as_bytes()));
+        assert!(
+            files
+                .windows(2)
+                .all(|pair| pair[0].rel.as_bytes() < pair[1].rel.as_bytes()),
+            "a tree lists each path once, in bytewise order"
+        );
         Ok(Tree {
             root: root.to_path_buf(),
             files,
@@ -82,7 +88,9 @@ impl Tree {
             hasher.update((contents.len() as u64).to_le_bytes());
             hasher.update(&contents);
         }
-        Ok(Digest(format!("sha256:{}", hex(&hasher.finalize()))))
+        let digest = format!("sha256:{}", hex(&hasher.finalize()));
+        assert!(Digest::parse(&digest).is_some(), "a computed digest parses");
+        Ok(Digest(digest))
     }
 
     #[cfg(test)]
@@ -106,6 +114,8 @@ impl Tree {
         fs::create_dir_all(dest).at(dest)?;
         for file in &self.files {
             let target = dest.join(&file.rel);
+            assert!(target.starts_with(dest), "a tree path stays under its root");
+            assert!(target != dest, "a tree path names a file below its root");
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).at(parent)?;
             }
@@ -151,6 +161,8 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<TreeFile>) -> Result<()> {
                 .to_str()
                 .ok_or_else(|| Error::NonUtf8Path(path.clone()))?
                 .to_string();
+            assert!(!rel.is_empty(), "a walked file has a name below the root");
+            assert!(!rel.starts_with('/'), "a walked path is relative");
             files.push(TreeFile {
                 rel,
                 executable: metadata.permissions().mode() & 0o111 != 0,

@@ -76,9 +76,12 @@ impl Frontmatter {
     }
 
     /// Replaces `key` inside the map at `section`, creating the map when
-    /// absent. A `section` that is not a map is replaced outright; callers
-    /// reject those skills before deploying them.
+    /// absent. Callers reject a skill whose `section` is anything else.
     pub fn set_in(&mut self, section: &str, key: &str, value: impl Into<String>) {
+        assert!(
+            self.is_extensible_map(section),
+            "keys are only set in a section that is absent or a plain map"
+        );
         let mut map = match self.value(section) {
             Some(Value::Map(map)) => map.clone(),
             _ => Vec::new(),
@@ -255,6 +258,8 @@ fn parse_block(block: &str) -> Result<Frontmatter, FrontmatterError> {
             Value::Scalar(text)
         };
 
+        assert!(index > start, "every entry consumes at least its own line");
+        assert!(index <= lines.len(), "an entry ends inside the block");
         frontmatter.nodes.push(Node::Entry(Entry {
             key: key.trim().to_string(),
             value,

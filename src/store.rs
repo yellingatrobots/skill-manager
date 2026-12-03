@@ -17,7 +17,13 @@ impl Store {
     }
 
     pub fn path_for(&self, digest: &Digest) -> PathBuf {
-        self.root.join(digest.store_relative_path())
+        let path = self.root.join(digest.store_relative_path());
+        assert!(
+            path.starts_with(&self.root),
+            "a store entry is under the store"
+        );
+        assert!(path != self.root, "a store entry is not the store itself");
+        path
     }
 
     pub fn contains(&self, digest: &Digest) -> bool {
@@ -37,6 +43,12 @@ impl Store {
         let staging = tempfile::TempDir::new_in(parent).at(parent)?;
         let staged = staging.path().join("entry");
         tree.materialize_into(&staged)?;
+        // Hashed on the way in and again as written: the entry is its name.
+        assert_eq!(
+            Tree::read(&staged)?.digest()?,
+            digest,
+            "a staged store entry hashes to the digest it will be stored under"
+        );
 
         // Renaming a directory rewrites its `..`, so it must stay writable until it lands.
         match fs::rename(&staged, &destination) {
