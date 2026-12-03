@@ -17,7 +17,8 @@
         default = skill-manager;
         skill-manager = pkgs.rustPlatform.buildRustPackage {
           pname = "skill-manager";
-          version = "0.1.0";
+          # Consumers read the version out of the package name (AGENTS.md).
+          version = (pkgs.lib.importTOML ./Cargo.toml).package.version;
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [ pkgs.makeWrapper ];
