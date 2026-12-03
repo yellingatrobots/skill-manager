@@ -194,9 +194,12 @@ fn stage_well_known(
     required: &[String],
 ) -> Result<()> {
     let index = fetch::well_known_index(endpoint)?;
-    let mut discovery = Discovery::default();
+    let mut discovery = Discovery {
+        invalid: index.invalid,
+        ..Discovery::default()
+    };
 
-    for entry in index.iter().filter(|entry| selects(&entry.name)) {
+    for entry in index.entries.iter().filter(|entry| selects(&entry.name)) {
         let fetched = fetch::archive_skill(endpoint, &entry.name, &entry.url, Some(&entry.digest))?;
         let mut found = skill::discover(&fetched.root, None)?;
         for skill in found.skills.drain(..) {

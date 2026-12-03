@@ -6,10 +6,11 @@ use crate::generate::namespaced;
 use crate::git;
 use crate::lock::{self, LockedSkill, LockedSource};
 use crate::paths::Paths;
+use crate::skill::is_valid_name;
 use crate::store::Store;
 use crate::tree::{Digest, Tree};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 #[derive(Debug, Default)]
 pub struct HydrateReport {
@@ -47,6 +48,20 @@ fn missing_skills<'a>(
 ) -> Vec<(&'a String, &'a LockedSkill, Digest)> {
     let mut missing = Vec::new();
     for (name, skill) in &source.skills {
+        // The name and path are joined onto the fetched content's root.
+        if !is_valid_name(name) {
+            report
+                .failures
+                .push(format!("`{name}` is not a valid skill name"));
+            continue;
+        }
+        if !is_inside(&skill.path) && source.kind != "well_known" {
+            report.failures.push(format!(
+                "{name}: path `{}` is not inside the source",
+                skill.path
+            ));
+            continue;
+        }
         match Digest::parse(&skill.digest) {
             None => report
                 .failures
@@ -127,6 +142,13 @@ fn hydrate_archives(
         }
     }
     Ok(())
+}
+
+/// Whether a locked path stays under the root it is joined onto.
+fn is_inside(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
 /// Every fetched skill is verified against its locked content digest.
@@ -276,6 +298,32 @@ mod tests {
                 .failures
                 .iter()
                 .any(|failure| failure.contains("mp-handoff"))
+        );
+    }
+
+    /// A lock names where content is read from and written to; neither the
+    /// skill name nor its path may point outside the fetched content.
+    #[test]
+    fn names_and_paths_that_leave_the_fetched_content_are_reported_not_fetched() {
+        let (home, _upstream) = locked_home();
+        fsx::remove_tree(&home.paths.store).unwrap();
+        let lock = fs::read_to_string(&home.paths.lock).unwrap();
+        write_lock(
+            &home,
+            &lock
+                .replace("path = \"handoff\"", "path = \"../handoff\"")
+                .replace("skills.tdd]", "skills.\"../tdd\"]"),
+        );
+
+        let report = run(&home.paths).unwrap();
+
+        assert!(report.added.is_empty(), "{:?}", report.added);
+        let failures: Vec<&str> = report.failures.iter().collect();
+        assert!(failures.iter().any(|f| f.contains("not inside the source")));
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.contains("not a valid skill name"))
         );
     }
 

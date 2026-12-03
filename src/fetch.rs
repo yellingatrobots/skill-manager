@@ -6,7 +6,7 @@ use crate::git;
 use crate::http;
 use crate::manifest::{Source, Transport};
 use crate::tree;
-use crate::wellknown::{self, IndexEntry};
+use crate::wellknown::{self, Index};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -61,7 +61,7 @@ pub fn checkout(source: &Source, git_ref: Option<&str>) -> Result<Checkout> {
     })
 }
 
-pub fn well_known_index(endpoint: &str) -> Result<Vec<IndexEntry>> {
+pub fn well_known_index(endpoint: &str) -> Result<Index> {
     wellknown::parse_index(&http::get_string(&wellknown::index_url(endpoint))?)
 }
 
@@ -96,6 +96,10 @@ pub fn archive_skill(
 
 /// Extracts an archive so that `root/<name>` is the skill directory.
 pub fn install_archive(bytes: &[u8], name: &str, root: &Path) -> Result<()> {
+    assert!(
+        crate::skill::is_valid_name(name),
+        "archive names are validated where the index and the lock are read"
+    );
     let raw = root.join(".extracted");
     archive::extract_tar_gz(bytes, &raw)?;
     let skill_root = archive::skill_root(&raw)?;
@@ -203,6 +207,17 @@ mod tests {
             "a"
         );
         assert!(!root.join(".extracted").exists());
+    }
+
+    #[test]
+    #[should_panic(expected = "archive names are validated")]
+    fn a_name_that_could_leave_the_root_is_a_programmer_error() {
+        let temp = TempDir::new().unwrap();
+        let _ = install_archive(
+            &tar_gz(&[("SKILL.md", "body")]),
+            "../escaped",
+            &temp.path().join("a/source"),
+        );
     }
 
     #[test]

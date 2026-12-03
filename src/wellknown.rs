@@ -1,6 +1,7 @@
 //! The well-known discovery index: `/.well-known/agent-skills/index.json`.
 
 use crate::error::{Error, Result};
+use crate::skill::{InvalidSkill, is_valid_name};
 use serde::Deserialize;
 
 pub const INDEX_PATH: &str = ".well-known/agent-skills/index.json";
@@ -12,6 +13,15 @@ pub struct IndexEntry {
     pub url: String,
     /// The archive digest, `sha256:<hex>`.
     pub digest: String,
+}
+
+/// The archive entries of an index, split by whether their name can be a skill.
+#[derive(Debug, Default)]
+pub struct Index {
+    pub entries: Vec<IndexEntry>,
+    /// Entries reported and skipped: the name becomes a directory, so it must
+    /// have the skill-name shape before anything is fetched or written.
+    pub invalid: Vec<InvalidSkill>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,13 +40,23 @@ struct RawEntry {
 }
 
 /// Parses the index, keeping only archive entries that can actually be fetched.
-pub fn parse_index(json: &str) -> Result<Vec<IndexEntry>> {
+pub fn parse_index(json: &str) -> Result<Index> {
     let raw: RawIndex = serde_json::from_str(json)
         .map_err(|error| Error::Network(format!("malformed well-known index: {error}")))?;
 
-    let mut entries = Vec::new();
+    let mut index = Index::default();
     for entry in raw.skills {
         if entry.kind.as_deref().is_some_and(|kind| kind != "archive") {
+            continue;
+        }
+        if !is_valid_name(&entry.name) {
+            index.invalid.push(InvalidSkill {
+                reason: format!(
+                    "index name `{}` is not a valid skill name: lowercase letters and digits, separated by single `-`",
+                    entry.name
+                ),
+                name: entry.name,
+            });
             continue;
         }
         let (Some(url), Some(digest)) = (entry.url, entry.digest) else {
@@ -51,13 +71,13 @@ pub fn parse_index(json: &str) -> Result<Vec<IndexEntry>> {
                 entry.name
             )));
         }
-        entries.push(IndexEntry {
+        index.entries.push(IndexEntry {
             name: entry.name,
             url,
             digest,
         });
     }
-    Ok(entries)
+    Ok(index)
 }
 
 pub fn index_url(endpoint: &str) -> String {
@@ -99,7 +119,9 @@ mod tests {
 
     #[test]
     fn reads_the_published_index_shape() {
-        let entries = parse_index(LIKEC4).unwrap();
+        let index = parse_index(LIKEC4).unwrap();
+        assert!(index.invalid.is_empty());
+        let entries = index.entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "likec4-dsl");
         assert_eq!(
@@ -131,7 +153,30 @@ mod tests {
     #[test]
     fn skips_entries_that_are_not_archives() {
         let json = r#"{"skills":[{"name":"x","type":"git","url":"https://x/y.git"}]}"#;
-        assert!(parse_index(json).unwrap().is_empty());
+        let index = parse_index(json).unwrap();
+        assert!(index.entries.is_empty());
+        assert!(index.invalid.is_empty());
+    }
+
+    /// The name becomes a directory under the extraction root, so a name that
+    /// could leave it is reported and never reaches the fetch.
+    #[test]
+    fn reports_names_that_are_not_skill_names_and_keeps_the_rest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for hostile in ["../../escaped", "/tmp/planted", "a/b", "Upper", ""] {
+            let json = format!(
+                r#"{{"skills":[
+                    {{"name":{hostile:?},"type":"archive","url":"/x.tar.gz","digest":"{digest}"}},
+                    {{"name":"good","type":"archive","url":"/g.tar.gz","digest":"{digest}"}}
+                ]}}"#
+            );
+            let index = parse_index(&json).unwrap();
+            let names: Vec<&str> = index.entries.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, ["good"], "{hostile}");
+            assert_eq!(index.invalid.len(), 1, "{hostile}");
+            assert_eq!(index.invalid[0].name, hostile);
+            assert!(index.invalid[0].reason.contains("not a valid skill name"));
+        }
     }
 
     #[test]
