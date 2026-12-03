@@ -158,7 +158,12 @@ fn stage_git(
     required: &[String],
 ) -> Result<()> {
     let checkout = fetch::checkout(source, None)?;
-    let discovery = skill::discover(&checkout.root, source.dir.as_deref())?;
+    // The checkout directory is temporary: a skill at its root is the repository.
+    let discovery = skill::discover_named(
+        &checkout.root,
+        source.dir.as_deref(),
+        &fetch::repository_name(&source.transport.url()),
+    )?;
 
     for found in &discovery.skills {
         if !selects(&found.name) {
@@ -330,6 +335,40 @@ mod tests {
         assert!(entry.coordinate.starts_with("git:"));
         assert!(entry.digest.starts_with("sha256:"));
         assert!(home.paths.targets[0].join("mp-handoff/SKILL.md").is_file());
+    }
+
+    /// A repository whose root holds `SKILL.md` used to be named `checkout`,
+    /// after the temporary directory it was fetched into.
+    #[test]
+    fn a_repository_that_is_one_skill_is_named_for_the_repository() {
+        let home = home();
+        let (_upstream, url) = git_origin_named(
+            "solo.git",
+            &[
+                ("SKILL.md", &skill_text("upstream", "body\n")),
+                ("ref/a.md", "a"),
+            ],
+        );
+        write_manifest(
+            &home,
+            &format!("version = 1\n[sources.mp]\ngit = \"{url}\"\nskills = [\"solo\"]\n"),
+        );
+
+        let report = run(&home.paths, None, false).unwrap();
+
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let lock = Lock::read(&home.paths.lock).unwrap();
+        let names: Vec<&String> = lock.sources["mp"].skills.keys().collect();
+        assert_eq!(names, ["solo"]);
+        assert_eq!(lock.skill("mp", "solo").unwrap().path, "");
+        assert_eq!(lock.skill("mp", "solo").unwrap().upstream_name, "upstream");
+        assert!(home.paths.targets[0].join("mp-solo/ref/a.md").is_file());
+
+        // The lock alone is enough to fetch it again.
+        crate::fsx::remove_tree(&home.paths.store).unwrap();
+        let hydrated = crate::commands::hydrate::run(&home.paths).unwrap();
+        assert!(hydrated.failures.is_empty(), "{:?}", hydrated.failures);
+        assert_eq!(hydrated.added, ["mp-solo"]);
     }
 
     #[test]

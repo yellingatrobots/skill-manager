@@ -1,11 +1,11 @@
-//! Discovery: a skill is any directory containing `SKILL.md` (ADR-0008).
+//! Discovery: a skill is any directory containing `SKILL.md` (ADR-0014).
 
 use crate::error::{IoContext, Result};
 use crate::frontmatter::SkillDoc;
 use crate::tree::Tree;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const SKILL_FILE: &str = "SKILL.md";
 
@@ -24,7 +24,8 @@ pub fn is_valid_name(name: &str) -> bool {
 /// A structurally valid skill found in a source.
 #[derive(Debug, Clone)]
 pub struct Skill {
-    /// The directory name — the `<skill>` half of `<source-id>-<skill>`.
+    /// The directory name, or the repository name for a skill at a git source's
+    /// root — the `<skill>` half of `<source-id>-<skill>`.
     pub name: String,
     /// The frontmatter `name:` that namespacing will overwrite.
     pub upstream_name: String,
@@ -87,6 +88,21 @@ impl Discovery {
 
 /// Walks `root`, narrowed by an optional relative `dir`, for skill directories.
 pub fn discover(root: &Path, dir: Option<&str>) -> Result<Discovery> {
+    discover_from(root, dir, None)
+}
+
+/// As `discover`, for a root whose directory name is an accident of where the
+/// source was fetched to: a skill at the root itself is named `root_name`.
+pub fn discover_named(root: &Path, dir: Option<&str>, root_name: &str) -> Result<Discovery> {
+    discover_from(root, dir, Some(root_name))
+}
+
+fn discover_from(root: &Path, dir: Option<&str>, root_name: Option<&str>) -> Result<Discovery> {
+    let starts_at_root = dir.is_none_or(|relative| {
+        Path::new(relative)
+            .components()
+            .all(|component| component == Component::CurDir)
+    });
     let start = match dir {
         Some(relative) => root.join(relative),
         None => root.to_path_buf(),
@@ -100,7 +116,11 @@ pub fn discover(root: &Path, dir: Option<&str>) -> Result<Discovery> {
     }
     let mut locations = Vec::new();
     if start.join(SKILL_FILE).is_file() {
-        collect_skill(&start, &mut discovery, &mut locations);
+        let name = match root_name {
+            Some(root_name) if starts_at_root => root_name.to_string(),
+            _ => directory_name(&start),
+        };
+        collect_skill(&start, name, &mut discovery, &mut locations);
     } else {
         walk(&start, &mut discovery, &mut locations)?;
     }
@@ -163,7 +183,7 @@ fn walk(
 
     for child in children {
         if child.join(SKILL_FILE).is_file() {
-            collect_skill(&child, discovery, locations);
+            collect_skill(&child, directory_name(&child), discovery, locations);
         } else {
             walk(&child, discovery, locations)?;
         }
@@ -171,11 +191,18 @@ fn walk(
     Ok(())
 }
 
-fn collect_skill(path: &Path, discovery: &mut Discovery, locations: &mut Vec<(String, PathBuf)>) {
-    let name = path
-        .file_name()
+fn directory_name(path: &Path) -> String {
+    path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn collect_skill(
+    path: &Path,
+    name: String,
+    discovery: &mut Discovery,
+    locations: &mut Vec<(String, PathBuf)>,
+) {
     locations.push((name.clone(), path.to_path_buf()));
 
     match read_skill(&name, path) {
@@ -187,7 +214,7 @@ fn collect_skill(path: &Path, discovery: &mut Discovery, locations: &mut Vec<(St
 fn read_skill(name: &str, path: &Path) -> std::result::Result<Skill, String> {
     if !is_valid_name(name) {
         return Err(format!(
-            "directory name `{name}` is not a valid skill name: lowercase letters and digits, separated by single `-`"
+            "`{name}` is not a valid skill name: lowercase letters and digits, separated by single `-`"
         ));
     }
     let tree = Tree::read(path).map_err(|error| error.to_string())?;
@@ -290,6 +317,50 @@ mod tests {
 
         assert_eq!(found.names(), ["handoff"]);
         assert_eq!(found.skills[0].upstream_name, "upstream-handoff");
+    }
+
+    /// A fetched source sits in a temporary directory, so a skill at its root
+    /// takes the name the caller supplies; skills below the root, and a root
+    /// reached through `dir`, keep their directory names.
+    #[test]
+    fn a_skill_at_a_named_root_takes_the_supplied_name() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("checkout");
+        write(&root, "SKILL.md", &skill_md("upstream"));
+
+        for same_root in [None, Some("."), Some("")] {
+            let found = discover_named(&root, same_root, "solo").unwrap();
+            assert_eq!(found.names(), ["solo"], "{same_root:?}");
+            assert_eq!(relative_path(&root, &found.skills[0]), "");
+        }
+
+        let nested = dir.path().join("nested");
+        write(&nested, "skills/handoff/SKILL.md", &skill_md("handoff"));
+        write(&nested, "one/SKILL.md", &skill_md("one"));
+        assert_eq!(
+            discover_named(&nested, Some("skills"), "repo")
+                .unwrap()
+                .names(),
+            ["handoff"]
+        );
+        assert_eq!(
+            discover_named(&nested, Some("one"), "repo")
+                .unwrap()
+                .names(),
+            ["one"]
+        );
+    }
+
+    #[test]
+    fn a_supplied_root_name_outside_the_spec_shape_is_reported() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "SKILL.md", &skill_md("upstream"));
+
+        let found = discover_named(dir.path(), None, "My_Skill").unwrap();
+
+        assert!(found.skills.is_empty());
+        assert_eq!(found.invalid[0].name, "My_Skill");
+        assert!(found.invalid[0].reason.contains("valid skill name"));
     }
 
     #[test]

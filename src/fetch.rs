@@ -46,6 +46,14 @@ pub fn is_commit_id(text: &str) -> bool {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
+/// What a repository is called: the last segment of its URL, without `.git`.
+/// Names a skill that sits at the repository root (ADR-0014).
+pub fn repository_name(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+    let last = trimmed.rsplit(['/', ':']).next().unwrap_or(trimmed);
+    last.strip_suffix(".git").unwrap_or(last).to_string()
+}
+
 /// Checks out `git_ref`, or the source's declared intent when `None`.
 pub fn checkout(source: &Source, git_ref: Option<&str>) -> Result<Checkout> {
     let url = match &source.transport {
@@ -226,6 +234,24 @@ mod tests {
             "../escaped",
             &temp.path().join("a/source"),
         );
+    }
+
+    #[test]
+    fn a_repository_is_named_for_the_last_segment_of_its_url() {
+        for (url, name) in [
+            ("https://github.com/mattpocock/skills.git", "skills"),
+            ("https://github.com/owner/solo", "solo"),
+            ("https://example.test/owner/solo/", "solo"),
+            (
+                "git@github.com:kepano/obsidian-skills.git",
+                "obsidian-skills",
+            ),
+            ("git@example.test:solo.git", "solo"),
+            ("/srv/git/solo.git", "solo"),
+            ("solo", "solo"),
+        ] {
+            assert_eq!(repository_name(url), name, "{url}");
+        }
     }
 
     #[test]

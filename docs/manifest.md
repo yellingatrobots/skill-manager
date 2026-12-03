@@ -56,8 +56,10 @@ A malformed manifest aborts the command before deployment. A discovered skill
 must be a directory containing `SKILL.md` with frontmatter `name` and
 `description`, in a directory whose name matches the agent-skills shape
 `^[a-z0-9]+(-[a-z0-9]+)*$` — the deployed `<source-id>-<skill>` has to satisfy it
-too. Invalid individual skills are reported and skipped; valid skills continue
-and the command exits non-zero. The same applies to a skill whose `metadata:`
+too. A git or github source whose root is itself a skill names that skill for
+the repository — the last segment of its URL, without `.git` — and a name may
+appear only once within a source (ADR-0014). Invalid individual skills are
+reported and skipped; valid skills continue and the command exits non-zero. The same applies to a skill whose `metadata:`
 block is not a plain key-value map, already defines one of the `sm-` keys this
 tool injects, or whose deployed `<source-id>-<skill>` would exceed the spec's
 64-character limit (ADR-0013).

@@ -108,6 +108,29 @@ pub fn git_origin(files: &[(&str, &str)]) -> TempDir {
     dir
 }
 
+/// A repository in a directory called `name`, for tests where the URL's last
+/// segment matters. Returns the directory that keeps it alive, and its URL.
+pub fn git_origin_named(name: &str, files: &[(&str, &str)]) -> (TempDir, String) {
+    let parent = TempDir::new().unwrap();
+    let repository = parent.path().join(name);
+    fs::create_dir(&repository).unwrap();
+    git(
+        &repository,
+        &["init", "--quiet", "--initial-branch", "main"],
+    );
+    git(&repository, &["config", "user.email", "test@example.test"]);
+    git(&repository, &["config", "user.name", "Test"]);
+    for (path, contents) in files {
+        let full = repository.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, contents).unwrap();
+    }
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "--quiet", "-m", "initial"]);
+    let url = repository.display().to_string();
+    (parent, url)
+}
+
 pub fn git_commit(origin: &TempDir, files: &[(&str, &str)]) {
     for (path, contents) in files {
         let full = origin.path().join(path);
