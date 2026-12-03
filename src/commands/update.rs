@@ -88,6 +88,17 @@ fn select_sources<'a>(manifest: &'a Manifest, source_id: Option<&str>) -> Result
     }
 }
 
+/// What one source is staged against.
+pub(crate) struct Staging<'a> {
+    pub source: &'a Source,
+    pub previous: Option<&'a LockedSource>,
+    pub store: &'a Store,
+    /// Which discovered skills to lock.
+    pub selects: &'a dyn Fn(&str) -> bool,
+    /// Skills that have to be found; a missing one is a failure.
+    pub required: &'a [String],
+}
+
 fn stage(
     source: &Source,
     previous: Option<&LockedSource>,
@@ -96,25 +107,24 @@ fn stage(
 ) -> Result<LockedSource> {
     let required: Vec<String> = source.skills.clone().unwrap_or_default();
     stage_selection(
-        source,
-        previous,
-        store,
+        &Staging {
+            source,
+            previous,
+            store,
+            selects: &|name| source.selects(name),
+            required: &required,
+        },
         failures,
-        &|name| source.selects(name),
-        &required,
     )
 }
 
 /// Staging for an explicit set of skills, which `add` needs before the manifest
 /// has been edited to select them.
 pub(crate) fn stage_selection(
-    source: &Source,
-    previous: Option<&LockedSource>,
-    store: &Store,
+    staging: &Staging<'_>,
     failures: &mut Failures,
-    selects: &dyn Fn(&str) -> bool,
-    required: &[String],
 ) -> Result<LockedSource> {
+    let source = staging.source;
     let mut locked = LockedSource {
         kind: source
             .transport
@@ -127,39 +137,20 @@ pub(crate) fn stage_selection(
     };
 
     match &source.transport {
-        crate::manifest::Transport::WellKnown { endpoint } => stage_well_known(
-            source,
-            endpoint,
-            store,
-            previous,
-            &mut locked,
-            failures,
-            selects,
-            required,
-        )?,
-        _ => stage_git(
-            source,
-            store,
-            previous,
-            &mut locked,
-            failures,
-            selects,
-            required,
-        )?,
+        crate::manifest::Transport::WellKnown { endpoint } => {
+            stage_well_known(staging, endpoint, &mut locked, failures)?;
+        }
+        _ => stage_git(staging, &mut locked, failures)?,
     }
     Ok(locked)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn stage_git(
-    source: &Source,
-    store: &Store,
-    previous: Option<&LockedSource>,
+    staging: &Staging<'_>,
     locked: &mut LockedSource,
     failures: &mut Failures,
-    selects: &dyn Fn(&str) -> bool,
-    required: &[String],
 ) -> Result<()> {
+    let source = staging.source;
     let checkout = fetch::checkout(source, None)?;
     // The checkout directory is temporary: a skill at its root is the repository.
     let discovery = skill::discover_named(
@@ -169,10 +160,10 @@ fn stage_git(
     )?;
 
     for found in &discovery.skills {
-        if !selects(&found.name) {
+        if !(staging.selects)(&found.name) {
             continue;
         }
-        let digest = store.insert(&found.tree)?;
+        let digest = staging.store.insert(&found.tree)?;
         locked.skills.insert(
             found.name.clone(),
             LockedSkill {
@@ -184,22 +175,15 @@ fn stage_git(
         );
     }
 
-    retain_previous(
-        source, &discovery, previous, locked, failures, selects, required,
-    );
+    retain_previous(staging, &discovery, locked, failures);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn stage_well_known(
-    source: &Source,
+    staging: &Staging<'_>,
     endpoint: &str,
-    store: &Store,
-    previous: Option<&LockedSource>,
     locked: &mut LockedSource,
     failures: &mut Failures,
-    selects: &dyn Fn(&str) -> bool,
-    required: &[String],
 ) -> Result<()> {
     let index = fetch::well_known_index(endpoint)?;
     let mut discovery = Discovery {
@@ -207,11 +191,15 @@ fn stage_well_known(
         ..Discovery::default()
     };
 
-    for entry in index.entries.iter().filter(|entry| selects(&entry.name)) {
+    for entry in index
+        .entries
+        .iter()
+        .filter(|entry| (staging.selects)(&entry.name))
+    {
         let fetched = fetch::archive_skill(endpoint, &entry.name, &entry.url, Some(&entry.digest))?;
         let mut found = skill::discover(&fetched.root, None)?;
         for skill in found.skills.drain(..) {
-            let digest = store.insert(&skill.tree)?;
+            let digest = staging.store.insert(&skill.tree)?;
             locked.skills.insert(
                 skill.name.clone(),
                 LockedSkill {
@@ -226,37 +214,39 @@ fn stage_well_known(
         discovery.invalid.extend(found.invalid);
     }
 
-    retain_previous(
-        source, &discovery, previous, locked, failures, selects, required,
-    );
+    retain_previous(staging, &discovery, locked, failures);
     Ok(())
 }
 
 /// A structurally invalid skill keeps its previous valid lock entry (ADR-0004).
 fn retain_previous(
-    source: &Source,
+    staging: &Staging<'_>,
     discovery: &Discovery,
-    previous: Option<&LockedSource>,
     locked: &mut LockedSource,
     failures: &mut Failures,
-    selects: &dyn Fn(&str) -> bool,
-    required: &[String],
 ) {
+    let source_id = &staging.source.source_id;
+    let previous_entry = |name: &str| {
+        staging
+            .previous
+            .and_then(|previous| previous.skills.get(name))
+    };
+
     for invalid in &discovery.invalid {
-        if !selects(&invalid.name) {
+        if !(staging.selects)(&invalid.name) {
             continue;
         }
         failures.push(format!(
             "{}: {}",
-            namespaced(&source.source_id, &invalid.name),
+            namespaced(source_id, &invalid.name),
             invalid.reason
         ));
-        if let Some(entry) = previous.and_then(|previous| previous.skills.get(&invalid.name)) {
+        if let Some(entry) = previous_entry(&invalid.name) {
             locked.skills.insert(invalid.name.clone(), entry.clone());
         }
     }
 
-    for selected in required {
+    for selected in staging.required {
         if locked.skills.contains_key(selected)
             || discovery
                 .invalid
@@ -267,9 +257,9 @@ fn retain_previous(
         }
         failures.push(format!(
             "{}: not found in the source",
-            namespaced(&source.source_id, selected)
+            namespaced(source_id, selected)
         ));
-        if let Some(entry) = previous.and_then(|previous| previous.skills.get(selected)) {
+        if let Some(entry) = previous_entry(selected) {
             locked.skills.insert(selected.clone(), entry.clone());
         }
     }

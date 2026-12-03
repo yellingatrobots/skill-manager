@@ -203,12 +203,14 @@ fn confirm_available(
     let previous = lock.sources.get(&source.source_id);
     let wanted: Vec<String> = skills.to_vec();
     let locked = update::stage_selection(
-        source,
-        previous,
-        store,
+        &update::Staging {
+            source,
+            previous,
+            store,
+            selects: &|name| wanted.iter().any(|skill| skill == name),
+            required: &wanted,
+        },
         failures,
-        &|name| wanted.iter().any(|skill| skill == name),
-        &wanted,
     )?;
 
     for skill in skills {
