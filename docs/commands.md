@@ -11,7 +11,9 @@ matches the manifest's transport, URL, `ref`, and `dir`, and that every
 selected remote skill has a lock entry. Drift aborts with an instruction to
 run `update`; extra locked skills that are no longer selected are ignored. A
 malformed manifest aborts; an invalid individual skill is skipped while valid
-skills deploy, and the command exits non-zero.
+skills deploy, and the command exits non-zero. A locked skill is checked again
+as it is deployed: a name that is not a skill name aborts, and a stored skill
+that discovery would reject is skipped.
 
 ## `update [<source-id>] [--no-apply]`
 
@@ -35,7 +37,10 @@ verified against its locked content digest. For a well-known source, it simply
 downloads the locked archive URL and compares the archive with the locked SHA;
 a mismatch fails with an instruction to run `update`. Successful immutable
 additions remain if another fetch fails; all failures are reported and the
-command exits non-zero. `hydrate` never invokes `apply`.
+command exits non-zero. A lock entry `update` could not have written — a skill
+name that is not a skill name, a path that leaves the source, a coordinate
+that is not a full commit id — is reported and not fetched. `hydrate` never
+invokes `apply`.
 
 ## `add <source-id>-<skill>...`
 

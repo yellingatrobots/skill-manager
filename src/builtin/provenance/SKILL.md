@@ -7,7 +7,8 @@ description: Report where an installed skill came from. Use when asked who wrote
 
 Every skill deployed by `skill-manager` is named `<source-id>-<skill>`, where
 `<source-id>` identifies the source it came from and `<skill>` is its upstream
-directory name. The source ID is the part before the first `-`.
+directory name — or the repository's name, when the repository is itself the
+skill. The source ID is the part before the first `-`.
 
 The deployed `SKILL.md` carries provenance under its frontmatter `metadata:`
 key, prefixed `sm-`: `sm-source-id`, `sm-source-kind`, `sm-source-url`,

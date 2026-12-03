@@ -18,7 +18,9 @@ coordinate = "git:<commit-sha>"
 digest = "sha256:<content-digest>"
 ```
 
-Remote source identity is recorded once under its source ID. Resolution is stored
+Remote source identity is recorded once under its source ID; `kind` is `git`,
+`github`, or `well_known`, and any other value is an error. A skill at the
+root of a git or github source has an empty `path` (ADR-0014). Resolution is stored
 per skill because a structurally invalid update may retain that skill's last
 valid coordinate while sibling skills advance. Keys are serialized in
 deterministic source ID and skill order. No timestamps are written.

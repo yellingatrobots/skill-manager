@@ -30,10 +30,12 @@ path = "~/etc/ai/skills"
 
 Each `[sources.<source-id>]` table has exactly one transport key:
 
-- `git` — a Git or SSH URL
+- `git` — a Git or SSH URL; it may not start with `-`
 - `github` — `owner/repository` shorthand
 - `well_known` — an HTTPS endpoint whose
-  `/.well-known/agent-skills/index.json` lists archive URLs and SHA digests
+  `/.well-known/agent-skills/index.json` lists archive URLs and SHA digests.
+  Every request is HTTPS, redirects and archive URLs included; an archive may
+  expand to at most 256 MiB
 - `path` — a local source path
 
 `sm` is reserved and cannot be used as a source ID. A source ID may contain only
@@ -42,7 +44,8 @@ deployed `<source-id>-<skill>` name (ADR-0013). Unknown keys are errors.
 
 Optional keys:
 
-- `ref` — Git/GitHub only; branch, tag, or commit intent
+- `ref` — Git/GitHub only; branch, tag, or commit intent. It may not be empty
+  or start with `-`
 - `dir` — Git, GitHub, and local-path sources; narrows discovery to a relative
   directory
 - `skills` — every source type; selects directory names, omitted means all
