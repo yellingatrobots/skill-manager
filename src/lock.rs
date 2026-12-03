@@ -111,14 +111,24 @@ fn entry(key: &str, value: &str) -> String {
     format!("{key} = {}\n", string(value))
 }
 
+/// A TOML basic string. Every control character is escaped: TOML forbids them
+/// raw, and these values come from upstream frontmatter and index files.
 fn string(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\t', "\\t")
-        .replace('\r', "\\r");
-    format!("\"{escaped}\"")
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// TOML bare keys are unquoted; anything else is quoted.
@@ -229,6 +239,27 @@ mod tests {
         lock.sources.insert("mp".into(), source);
         assert!(lock.render().contains("[sources.mp.skills.\"hand.off\"]"));
         assert_eq!(Lock::parse(&lock.render()).unwrap(), lock);
+    }
+
+    /// Values come from upstream files, so any character may appear; a lock
+    /// this tool wrote must always be one it can read back.
+    #[test]
+    fn control_characters_in_values_round_trip() {
+        let mut lock = sample();
+        let entry = lock
+            .sources
+            .get_mut("mp")
+            .unwrap()
+            .skills
+            .get_mut("handoff")
+            .unwrap();
+        entry.upstream_name = "hand\u{1b}off\u{0}\u{8}\u{7f}\u{85} \"q\" \\ \n\t\r é".into();
+        entry.path = "a\u{1f}b".into();
+
+        let rendered = lock.render();
+
+        assert!(rendered.contains("hand\\u001Boff\\u0000\\u0008\\u007F\\u0085"));
+        assert_eq!(Lock::parse(&rendered).unwrap(), lock);
     }
 
     #[test]
