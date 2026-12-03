@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// Versions the canonical stream independently from the lock schema.
 const STREAM_MARKER: &[u8] = b"skill-tree-v1\n";
 
+/// A repository's own state: a directory, or a file in a worktree or submodule.
+const GIT_ENTRY: &str = ".git";
+
 const FILE_MODE: u32 = 0o644;
 const EXECUTABLE_MODE: u32 = 0o755;
 
@@ -133,6 +136,10 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<TreeFile>) -> Result<()> {
     let entries = fs::read_dir(dir).at(dir)?;
     for entry in entries {
         let entry = entry.at(dir)?;
+        // Version-control state is never skill content (ADR-0015).
+        if entry.file_name() == GIT_ENTRY {
+            continue;
+        }
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path).at(&path)?;
         if metadata.is_dir() {
@@ -252,6 +259,29 @@ mod tests {
         let b = fixture(&[("SKILL.md", "body")]);
         fs::set_permissions(b.path().join("SKILL.md"), fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(digest_of(a.path()), digest_of(b.path()));
+    }
+
+    /// A skill directory that is itself a repository, or holds one, used to
+    /// carry the whole `.git` into the digest and the deployed tree.
+    #[test]
+    fn git_entries_are_not_part_of_a_tree() {
+        let plain = fixture(&[("SKILL.md", "body"), ("ref/one.md", "one")]);
+        let repository = fixture(&[
+            ("SKILL.md", "body"),
+            ("ref/one.md", "one"),
+            (".git/HEAD", "ref: refs/heads/main"),
+            (".git/objects/ab/cdef", "blob"),
+            ("ref/.git", "gitdir: ../.git/modules/ref"),
+        ]);
+
+        let tree = Tree::read(repository.path()).unwrap();
+
+        let rels: Vec<&str> = tree.files().iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, ["SKILL.md", "ref/one.md"]);
+        assert_eq!(tree.digest().unwrap(), digest_of(plain.path()));
+        // Other dot-entries are content like any other.
+        let dotted = fixture(&[("SKILL.md", "body"), (".gitignore", "x")]);
+        assert_eq!(Tree::read(dotted.path()).unwrap().files().len(), 2);
     }
 
     #[test]
