@@ -92,8 +92,8 @@ fn collect(paths: &Paths) -> Result<Vec<Provenance>> {
             "nothing is deployed; run `skill-manager apply`".to_string(),
         ));
     }
-    let manifest = Manifest::read(&paths.manifest).ok();
-    let lock = Lock::read(&paths.lock).unwrap_or_default();
+    let manifest = Manifest::read(&paths.manifest)?;
+    let lock = Lock::read(&paths.lock)?;
 
     let mut records = Vec::new();
     for entry in fs::read_dir(&paths.current).map_err(|e| Error::io(&paths.current, e))? {
@@ -109,9 +109,7 @@ fn collect(paths: &Paths) -> Result<Vec<Provenance>> {
 
         let (source_id, skill) =
             split_namespaced(&name).unwrap_or((BUILTIN_SOURCE_ID, name.as_str()));
-        let source = manifest
-            .as_ref()
-            .and_then(|manifest| manifest.sources.get(source_id));
+        let source = manifest.sources.get(source_id);
         records.push(Provenance {
             name: name.clone(),
             source_id: metadata(&doc, "sm-source-id").unwrap_or_else(|| source_id.to_string()),
@@ -215,6 +213,31 @@ mod tests {
     use crate::commands::apply;
     use crate::commands::testing::*;
     use crate::commands::update;
+
+    /// `info` fills fields in from the manifest and the lock; an unreadable
+    /// one used to be treated as empty and the gaps reported as facts.
+    #[test]
+    fn an_unreadable_manifest_or_lock_is_an_error() {
+        let home = home();
+        write_skill(
+            &home.path().join("etc/ai/skills/codemode"),
+            "codemode",
+            "b\n",
+        );
+        let manifest = "version = 1\n[sources.me]\npath = \"{home}/etc/ai/skills\"\n";
+        write_manifest(&home, manifest);
+        apply::run(&home.paths).unwrap();
+
+        write_lock(&home, "not toml");
+        assert!(matches!(run(&home.paths, None), Err(Error::Lock(_))));
+
+        write_lock(&home, "version = 1\n");
+        write_manifest(&home, "version = 1\n[sources.me]\nnope = 1\n");
+        assert!(matches!(run(&home.paths, None), Err(Error::Manifest(_))));
+
+        write_manifest(&home, manifest);
+        assert_eq!(run(&home.paths, None).unwrap().len(), 2);
+    }
 
     #[test]
     fn lists_every_deployed_skill_including_the_builtin() {
