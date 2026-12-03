@@ -13,6 +13,7 @@ a spec-shaped `metadata:` block.
 nix run .# -- --help          # run it
 nix profile install .#        # install it
 nix develop                   # cargo, rustc, clippy, rustfmt, git
+nix flake check               # tests, clippy with warnings denied, rustfmt
 ```
 
 `git` must be on `PATH` for git and github sources; the packaged binary wraps

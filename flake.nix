@@ -35,5 +35,33 @@
           };
         };
       });
+
+      # `nix flake check`: the test suite, warnings as errors, and formatting.
+      checks = forAllSystems (pkgs:
+        let
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        in
+        {
+          # Building the package runs `cargo test`.
+          inherit package;
+
+          clippy = package.overrideAttrs (old: {
+            pname = "skill-manager-clippy";
+            nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];
+            buildPhase = "cargo clippy --offline --all-targets -- --deny warnings";
+            doCheck = false;
+            installPhase = "touch $out";
+            dontFixup = true;
+          });
+
+          rustfmt = package.overrideAttrs (old: {
+            pname = "skill-manager-rustfmt";
+            nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.rustfmt ];
+            buildPhase = "cargo fmt --check";
+            doCheck = false;
+            installPhase = "touch $out";
+            dontFixup = true;
+          });
+        });
     };
 }

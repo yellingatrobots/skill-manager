@@ -3,6 +3,9 @@ name = "skill-manager"
 version = "0.2.24"
 edition = "2024"
 
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
 [dependencies]
 clap = { version = "4.6.6", features = ["derive"] }
 flate2 = "1.1.10"
