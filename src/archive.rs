@@ -47,6 +47,10 @@ fn extract_tar_gz_within(bytes: &[u8], dest: &Path, extracted_bytes_max: u64) ->
 
         let kind = entry.header().entry_type();
         let destination = dest.join(&relative);
+        if kind.is_pax_global_extensions() {
+            // Archive-wide metadata, such as the commit `git archive` records.
+            continue;
+        }
         if kind.is_dir() {
             fs::create_dir_all(&destination).at(&destination)?;
             continue;
@@ -241,6 +245,38 @@ mod tests {
         };
         assert_eq!(mode("run.sh"), 0o755);
         assert_eq!(mode("SKILL.md") & 0o111, 0);
+    }
+
+    /// `git archive` opens every tarball with a pax global header, which is
+    /// metadata about the archive and not a file inside the skill.
+    #[test]
+    fn skips_a_pax_global_header() {
+        let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        let comment = "52 comment=0123456789abcdef0123456789abcdef01234567\n";
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::XGlobalHeader);
+        header.set_path("pax_global_header").unwrap();
+        header.set_size(comment.len() as u64);
+        header.set_mode(0o666);
+        header.set_cksum();
+        builder.append(&header, comment.as_bytes()).unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_size(4);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "dsl/SKILL.md", &b"body"[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap().finish().unwrap();
+        let dir = TempDir::new().unwrap();
+
+        extract_tar_gz(&bytes, dir.path()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("dsl/SKILL.md")).unwrap(),
+            "body"
+        );
+        assert!(!dir.path().join("pax_global_header").exists());
     }
 
     #[test]
