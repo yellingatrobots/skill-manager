@@ -6,8 +6,20 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+/// What one archive may expand to. The download is capped at 64 MiB compressed
+/// and gzip can expand that a thousandfold; skills are text and small scripts,
+/// so four times the download cap is far above any real one.
+const EXTRACTED_BYTES_MAX: u64 = 256 * 1024 * 1024;
+/// Every entry occupies a header block, so empty entries are not free.
+const HEADER_BYTES: u64 = 512;
+
 /// Extracts a gzipped tar into `dest`, validating every path before writing it.
 pub fn extract_tar_gz(bytes: &[u8], dest: &Path) -> Result<()> {
+    extract_tar_gz_within(bytes, dest, EXTRACTED_BYTES_MAX)
+}
+
+fn extract_tar_gz_within(bytes: &[u8], dest: &Path, extracted_bytes_max: u64) -> Result<()> {
+    let mut budget = extracted_bytes_max;
     fs::create_dir_all(dest).at(dest)?;
     let mut archive = tar::Archive::new(GzDecoder::new(bytes));
     let entries = archive
@@ -22,6 +34,15 @@ pub fn extract_tar_gz(bytes: &[u8], dest: &Path) -> Result<()> {
             .map_err(|error| Error::Archive(format!("unreadable archive path: {error}")))?
             .into_owned();
         let relative = safe_relative_path(&path)?;
+        // Charged from the header, before any of the entry is read or written.
+        budget = budget
+            .checked_sub(HEADER_BYTES.saturating_add(entry.size()))
+            .ok_or_else(|| {
+                Error::Archive(format!(
+                    "archive expands past the {extracted_bytes_max}-byte limit at {}",
+                    path.display()
+                ))
+            })?;
 
         let kind = entry.header().entry_type();
         let destination = dest.join(&relative);
@@ -159,6 +180,29 @@ mod tests {
             fs::read_to_string(dir.path().join("ref/one.md")).unwrap(),
             "one"
         );
+    }
+
+    /// A small download can expand without bound, so extraction stops at a
+    /// byte budget charged per entry: data plus the header block.
+    #[test]
+    fn stops_at_the_extraction_budget() {
+        let dir = TempDir::new().unwrap();
+        let big = "x".repeat(2000);
+        let error = extract_tar_gz_within(
+            &tar_gz(&[("SKILL.md", "body"), ("big.md", &big)]),
+            dir.path(),
+            2000,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("2000-byte limit at big.md"));
+        assert!(!dir.path().join("big.md").exists());
+
+        let many: Vec<(String, &str)> = (0..5).map(|n| (format!("{n}.md"), "")).collect();
+        let many: Vec<(&str, &str)> = many.iter().map(|(p, c)| (p.as_str(), *c)).collect();
+        let dir = TempDir::new().unwrap();
+        assert!(extract_tar_gz_within(&tar_gz(&many), dir.path(), 4 * HEADER_BYTES).is_err());
+        let dir = TempDir::new().unwrap();
+        extract_tar_gz_within(&tar_gz(&many), dir.path(), 5 * HEADER_BYTES).unwrap();
     }
 
     #[test]
