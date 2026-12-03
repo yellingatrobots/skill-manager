@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8ba839ad8e68d17db7d48791e006058ce21fc2197d0d51ff8a4aa7a9e72bc601 # shrinks to sources = {"": LockedSource { kind: Git, url: "", git_ref: None, dir: None, skills: {"": LockedSkill { path: "", upstream_name: "\0", coordinate: "", digest: "" }} }}

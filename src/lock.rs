@@ -336,4 +336,57 @@ mod tests {
             .to_string();
         assert!(error.contains("skill-manager update"));
     }
+
+    mod properties {
+        use super::*;
+        use crate::commands::testing::any_text;
+        use proptest::prelude::*;
+
+        fn locked_skill() -> impl Strategy<Value = LockedSkill> {
+            (any_text(), any_text(), any_text(), any_text()).prop_map(
+                |(path, upstream_name, coordinate, digest)| LockedSkill {
+                    path,
+                    upstream_name,
+                    coordinate,
+                    digest,
+                },
+            )
+        }
+
+        fn locked_source() -> impl Strategy<Value = LockedSource> {
+            (
+                proptest::sample::select(vec![
+                    SourceKind::Git,
+                    SourceKind::GitHub,
+                    SourceKind::WellKnown,
+                ]),
+                any_text(),
+                proptest::option::of(any_text()),
+                proptest::option::of(any_text()),
+                proptest::collection::btree_map(any_text(), locked_skill(), 0..4),
+            )
+                .prop_map(|(kind, url, git_ref, dir, skills)| LockedSource {
+                    kind,
+                    url,
+                    git_ref,
+                    dir,
+                    skills,
+                })
+        }
+
+        proptest! {
+            /// Goal: a lock this tool writes is always one it can read.
+            /// Method: round trip. Every key and value is arbitrary text,
+            /// because they are copied from upstream files; the oracle is the
+            /// `toml` parser, which shares no code with the renderer.
+            #[test]
+            fn any_lock_reads_back_as_it_was_written(
+                sources in proptest::collection::btree_map(any_text(), locked_source(), 0..4),
+            ) {
+                let lock = Lock { sources };
+                let reread = Lock::parse(&lock.render());
+                prop_assert_eq!(reread.ok(), Some(lock));
+            }
+        }
+    }
 }

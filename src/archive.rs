@@ -322,4 +322,111 @@ mod tests {
         .unwrap();
         assert_eq!(skill_root(dir.path()).unwrap(), dir.path());
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        #[derive(Debug, Clone)]
+        struct Entry {
+            segments: Vec<&'static str>,
+            absolute: bool,
+            kind: tar::EntryType,
+            contents: Vec<u8>,
+        }
+
+        /// Mostly well-formed, so extraction usually gets past the first
+        /// entries and a hostile one lands in a tree that already has content.
+        fn entry() -> impl Strategy<Value = Entry> {
+            (
+                proptest::collection::vec(
+                    prop_oneof![
+                        6 => proptest::sample::select(vec!["a", "b", "c", "SKILL.md"]),
+                        1 => proptest::sample::select(vec!["..", ".", ""]),
+                    ],
+                    1..5,
+                ),
+                proptest::bool::weighted(0.1),
+                prop_oneof![
+                    8 => proptest::sample::select(vec![
+                        tar::EntryType::Regular,
+                        tar::EntryType::Directory,
+                    ]),
+                    1 => proptest::sample::select(vec![
+                        tar::EntryType::Symlink,
+                        tar::EntryType::Link,
+                        tar::EntryType::Fifo,
+                        tar::EntryType::XGlobalHeader,
+                    ]),
+                ],
+                proptest::collection::vec(any::<u8>(), 0..16),
+            )
+                .prop_map(|(segments, absolute, kind, contents)| Entry {
+                    segments,
+                    absolute,
+                    kind,
+                    contents,
+                })
+        }
+
+        /// Header names and link targets are written raw: the tar builder
+        /// would refuse most of these paths.
+        fn archive(entries: &[Entry], outside: &Path) -> Vec<u8> {
+            let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+            for entry in entries {
+                let relative = entry.segments.join("/");
+                let name = if entry.absolute {
+                    format!("{}/{relative}", outside.display())
+                } else {
+                    relative
+                };
+                let carries_data = matches!(
+                    entry.kind,
+                    tar::EntryType::Regular | tar::EntryType::XGlobalHeader
+                );
+                let contents: &[u8] = if carries_data { &entry.contents } else { &[] };
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(entry.kind);
+                header.set_size(contents.len() as u64);
+                header.set_mode(0o755);
+                let old = header.as_old_mut();
+                let length = name.len().min(old.name.len());
+                old.name[..length].copy_from_slice(&name.as_bytes()[..length]);
+                let target = outside.join("linked").display().to_string();
+                let length = target.len().min(old.linkname.len());
+                old.linkname[..length].copy_from_slice(&target.as_bytes()[..length]);
+                header.set_cksum();
+                builder.append(&header, contents).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(256))]
+
+            /// Goal: whatever an archive holds, extraction writes only
+            /// regular files and directories, and only under its destination
+            /// (ADR-0010).
+            /// Method: an invariant over archives whose entries mix `..`,
+            /// absolute paths, links, and special files. The oracle is the
+            /// filesystem afterwards, whether extraction succeeded or not.
+            #[test]
+            fn extraction_stays_inside_its_destination(
+                entries in proptest::collection::vec(entry(), 0..8),
+            ) {
+                let temp = TempDir::new().unwrap();
+                let destination = temp.path().join("destination");
+                let outside = temp.path().join("outside");
+
+                let _ = extract_tar_gz(&archive(&entries, &outside), &destination);
+
+                let beside: Vec<_> = fs::read_dir(temp.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                prop_assert_eq!(beside, [std::ffi::OsString::from("destination")]);
+                prop_assert!(crate::tree::Tree::read(&destination).is_ok());
+            }
+        }
+    }
 }

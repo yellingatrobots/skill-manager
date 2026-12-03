@@ -797,4 +797,134 @@ mod tests {
             Some("Read, Bash")
         );
     }
+
+    mod properties {
+        use super::*;
+        use crate::commands::testing::any_text;
+        use proptest::prelude::*;
+
+        /// Lines that reach each branch of the parser, plus arbitrary ones.
+        fn line() -> impl Strategy<Value = String> {
+            prop_oneof![
+                proptest::sample::select(vec![
+                    "key: value",
+                    "key:",
+                    "  nested: value",
+                    "    deeper: value",
+                    "- item",
+                    "  - item",
+                    "-",
+                    "# comment",
+                    "  # comment",
+                    "",
+                    "   ",
+                    "text: |",
+                    "text: >-",
+                    "  folded text",
+                    "quoted: \"a: b\"",
+                    "single: 'it''s'",
+                    "metadata:",
+                    "  sm-other: kept",
+                    "a b: c",
+                    "bare",
+                    "trailing: value   ",
+                    "k: \"open",
+                    "k: [a, b]",
+                    "k: {a: b}",
+                    "\ttab: value",
+                    "name: other",
+                    "description:",
+                ])
+                .prop_map(str::to_string),
+                "[a-z :#|>'\"\\-]{0,12}",
+            ]
+        }
+
+        fn document() -> impl Strategy<Value = String> {
+            (
+                proptest::collection::vec(line(), 0..5),
+                proptest::collection::vec(line(), 0..5),
+                proptest::collection::vec(line(), 0..5),
+                "[a-z #\n-]{0,20}",
+            )
+                .prop_map(|(before, between, after, body)| {
+                    let mut text = String::from("---\n");
+                    for line in before {
+                        text.push_str(&line);
+                        text.push('\n');
+                    }
+                    text.push_str("name: upstream\n");
+                    for line in between {
+                        text.push_str(&line);
+                        text.push('\n');
+                    }
+                    text.push_str("description: does things\n");
+                    for line in after {
+                        text.push_str(&line);
+                        text.push('\n');
+                    }
+                    text.push_str("---\n");
+                    text.push_str(&body);
+                    text
+                })
+        }
+
+        proptest! {
+            /// Goal: no upstream file can crash the tool.
+            /// Method: arbitrary input, no oracle; the parser returns a
+            /// document or an error.
+            #[test]
+            fn parsing_arbitrary_text_never_panics(text in any_text()) {
+                let _ = SkillDoc::parse(&text);
+            }
+
+            /// Goal: the same, for input shaped enough like frontmatter to
+            /// get past the opening fence.
+            #[test]
+            fn parsing_arbitrary_frontmatter_never_panics(
+                lines in proptest::collection::vec(prop_oneof![line(), any_text()], 0..12),
+            ) {
+                let _ = SkillDoc::parse(&format!("---\n{}\n---\n", lines.join("\n")));
+            }
+
+            /// Goal: a document nothing was set on is re-emitted byte for byte
+            /// (ADR-0013), including shapes the parser does not model.
+            /// Method: round trip over documents built from lines that reach
+            /// every parser branch; the oracle is the input itself.
+            #[test]
+            fn an_untouched_document_renders_byte_for_byte(text in document()) {
+                if let Ok(doc) = SkillDoc::parse(&text) {
+                    prop_assert_eq!(doc.render(), text);
+                }
+            }
+
+            /// Goal: any value written under `metadata:` — values come from
+            /// upstream names, URLs, and paths — reads back as the same string.
+            /// Method: round trip through render and parse.
+            #[test]
+            fn any_metadata_value_reads_back(value in any_text()) {
+                let mut doc = parse("---\nname: a\ndescription: d\n---\nbody\n");
+                doc.frontmatter.set_in("metadata", "sm-key", value.clone());
+                let reread = SkillDoc::parse(&doc.render());
+                prop_assert!(reread.is_ok(), "{:?}", reread);
+                let reread = reread.unwrap();
+                prop_assert_eq!(reread.frontmatter.get_in("metadata", "sm-key"), Some(value.as_str()));
+                prop_assert_eq!(reread.body.as_str(), "body\n");
+            }
+
+            /// Goal: the same for a top-level scalar, which takes a different
+            /// path through the parser.
+            #[test]
+            fn any_name_reads_back(value in any_text()) {
+                prop_assume!(!value.trim().is_empty());
+                let mut doc = parse("---\nname: a\ndescription: d\n---\n");
+                doc.frontmatter.set("name", value.clone());
+                let reread = SkillDoc::parse(&doc.render());
+                prop_assert!(reread.is_ok(), "{:?}", reread);
+                let reread = reread.unwrap();
+                prop_assert_eq!(reread.name(), value.as_str());
+                prop_assert_eq!(reread.frontmatter.get("description"), Some("d"));
+            }
+        }
+    }
 }

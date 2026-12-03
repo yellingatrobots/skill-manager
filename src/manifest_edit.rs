@@ -178,4 +178,96 @@ path = "~/etc/ai/skills"
         let manifest = crate::manifest::Manifest::parse(&text).unwrap();
         assert!(manifest.sources["mp"].selects("grilling"));
     }
+
+    mod properties {
+        use super::*;
+        use crate::manifest::Manifest;
+        use proptest::prelude::*;
+        use std::collections::BTreeSet;
+
+        fn name() -> impl Strategy<Value = String> {
+            "[a-z0-9]{1,5}(-[a-z0-9]{1,3})?"
+        }
+
+        /// The same selection written the ways people write a TOML array.
+        fn manifest(skills: &[String], layout: u8) -> String {
+            let quoted: Vec<String> = skills.iter().map(|skill| format!("\"{skill}\"")).collect();
+            let array = match layout {
+                0 => format!("skills = [{}]", quoted.join(", ")),
+                1 => format!("skills=[{}]", quoted.join(",")),
+                2 => format!("skills = [ {} ]  # chosen", quoted.join(" , ")),
+                _ => {
+                    let lines: String = quoted
+                        .iter()
+                        .map(|skill| format!("  {skill}, # keep\n"))
+                        .collect();
+                    format!("skills = [\n{lines}]")
+                }
+            };
+            format!(
+                "# header\nversion = 1\n\n[sources.mp] # upstream\ngithub = \"o/r\"\n{array}\n\n# local\n[sources.me]\npath = \"/srv/skills\"\n"
+            )
+        }
+
+        fn selected(text: &str) -> Vec<String> {
+            Manifest::parse(text).unwrap().sources["mp"]
+                .skills
+                .clone()
+                .unwrap()
+        }
+
+        fn unrelated_lines(text: &str) -> Vec<&str> {
+            text.lines()
+                .filter(|line| {
+                    !line.contains('"') || line.contains("github") || line.contains("path")
+                })
+                .filter(|line| !line.starts_with("skills") && *line != "]")
+                .collect()
+        }
+
+        proptest! {
+            /// Goal: `add` and `remove` change the one selection asked for
+            /// and nothing else, however the array is laid out.
+            /// Method: the manifest reader is the oracle for what is
+            /// selected, and add followed by remove restores the selection.
+            #[test]
+            fn an_edit_changes_exactly_one_selection(
+                skills in proptest::collection::btree_set(name(), 0..5),
+                added in name(),
+                layout in 0..4u8,
+            ) {
+                let skills: Vec<String> = skills.into_iter().collect();
+                let text = manifest(&skills, layout);
+                prop_assert_eq!(selected(&text), skills.clone());
+
+                match add_skill(&text, "mp", &added).unwrap() {
+                    Edit::Unchanged => prop_assert!(skills.contains(&added)),
+                    Edit::Changed(next) => {
+                        prop_assert!(!skills.contains(&added));
+                        let mut expected = skills.clone();
+                        expected.push(added.clone());
+                        prop_assert_eq!(selected(&next), expected);
+                        prop_assert_eq!(unrelated_lines(&next), unrelated_lines(&text));
+                        prop_assert_eq!(add_skill(&next, "mp", &added).unwrap(), Edit::Unchanged);
+
+                        let Edit::Changed(back) = remove_skill(&next, "mp", &added).unwrap() else {
+                            return Err(TestCaseError::fail("remove did nothing"));
+                        };
+                        prop_assert_eq!(selected(&back), skills.clone());
+                        prop_assert_eq!(unrelated_lines(&back), unrelated_lines(&text));
+                    }
+                }
+
+                for skill in &skills {
+                    let Edit::Changed(next) = remove_skill(&text, "mp", skill).unwrap() else {
+                        return Err(TestCaseError::fail("remove did nothing"));
+                    };
+                    let expected: BTreeSet<&String> = skills.iter().filter(|s| *s != skill).collect();
+                    let found = selected(&next);
+                    prop_assert_eq!(found.iter().collect::<BTreeSet<_>>(), expected);
+                    prop_assert_eq!(unrelated_lines(&next), unrelated_lines(&text));
+                }
+            }
+        }
+    }
 }

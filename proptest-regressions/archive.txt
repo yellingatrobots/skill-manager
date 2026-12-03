@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 12f37bb57ad9deadac0ff6cbcfb6cbafce6d2b94a3ec28bcd1d0beef71d2ed78 # shrinks to entries = [Entry { segments: ["..", "a"], absolute: false, kind: Regular, contents: [] }]
+cc 0dd7572050d14e4ca6706f83f84ca1d41cd11ddee25c634d1b5f6ece93031c2a # shrinks to entries = [Entry { segments: ["a"], absolute: false, kind: Symlink, contents: [] }]
+cc fba693d60822ee76dbe29895426da2d4c5b1cbe800317ff383204e59d4ce6cc4 # shrinks to entries = [Entry { segments: ["a"], absolute: true, kind: Regular, contents: [] }]

@@ -339,4 +339,89 @@ mod tests {
         );
         assert_eq!(digest_of(&out), digest_of(src.path()));
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::BTreeMap;
+
+        type Files = BTreeMap<String, (Vec<u8>, bool)>;
+
+        /// Directories are upper case and files lower, so no path is both.
+        fn files() -> impl Strategy<Value = Files> {
+            proptest::collection::btree_map(
+                "([A-Z]{1,2}/){0,2}[a-z]{1,4}",
+                (proptest::collection::vec(any::<u8>(), 0..24), any::<bool>()),
+                1..6,
+            )
+        }
+
+        fn on_disk(files: &Files) -> TempDir {
+            let dir = TempDir::new().unwrap();
+            for (rel, (contents, executable)) in files {
+                let path = dir.path().join(rel);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, contents).unwrap();
+                let mode = if *executable { 0o755 } else { 0o644 };
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            dir
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(48))]
+
+            /// Goal: a tree copied into the store or a generation is the
+            /// tree that was hashed.
+            /// Method: round trip. Materialize, read the copy back, and
+            /// compare digest, paths, and executable bits with the original.
+            #[test]
+            fn a_materialized_tree_hashes_like_its_source(files in files()) {
+                let source = on_disk(&files);
+                let tree = Tree::read(source.path()).unwrap();
+                let copy = TempDir::new().unwrap();
+                let out = copy.path().join("out");
+
+                tree.materialize_into(&out).unwrap();
+
+                let copied = Tree::read(&out).unwrap();
+                prop_assert_eq!(copied.digest().unwrap(), tree.digest().unwrap());
+                let shape = |tree: &Tree| -> Vec<(String, bool)> {
+                    tree.files().iter().map(|f| (f.rel.clone(), f.executable)).collect()
+                };
+                prop_assert_eq!(shape(&copied), shape(&tree));
+                let expected: Vec<(String, bool)> =
+                    files.iter().map(|(rel, (_, exe))| (rel.clone(), *exe)).collect();
+                prop_assert_eq!(shape(&tree), expected);
+            }
+
+            /// Goal: the digest notices every kind of change (ADR-0012).
+            /// Method: metamorphic. Change one file's content, executable
+            /// bit, or name, and the digest must differ from the original's.
+            #[test]
+            fn any_single_change_changes_the_digest(
+                files in files(),
+                pick in any::<proptest::sample::Index>(),
+                change in 0..3u8,
+            ) {
+                let rel = pick.get(&files.keys().cloned().collect::<Vec<_>>()).clone();
+                let mut changed = files.clone();
+                let (mut contents, executable) = changed.remove(&rel).unwrap();
+                match change {
+                    0 => {
+                        contents.push(0);
+                        changed.insert(rel, (contents, executable));
+                    }
+                    1 => {
+                        changed.insert(rel, (contents, !executable));
+                    }
+                    _ => {
+                        changed.insert(format!("{rel}0"), (contents, executable));
+                    }
+                }
+
+                prop_assert_ne!(digest_of(on_disk(&files).path()), digest_of(on_disk(&changed).path()));
+            }
+        }
+    }
 }

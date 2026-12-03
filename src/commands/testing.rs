@@ -147,3 +147,10 @@ pub fn git_commit(origin: &TempDir, files: &[(&str, &str)]) {
 pub fn git_tag(origin: &TempDir, tag: &str) {
     git(origin.path(), &["tag", tag]);
 }
+
+/// Any string at all, control characters included. `any::<String>()` leaves
+/// those out, and they are what upstream files get wrong.
+pub fn any_text() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+    proptest::collection::vec(any::<char>(), 0..24).prop_map(String::from_iter)
+}
