@@ -450,6 +450,13 @@ fn unescape_double_quoted(value: &str) -> String {
             Some('r') => out.push('\r'),
             Some('"') => out.push('"'),
             Some('\\') => out.push('\\'),
+            Some('x') => match hex_pair(&mut chars) {
+                Ok(byte) => out.push(char::from(byte)),
+                Err(read) => {
+                    out.push_str("\\x");
+                    out.push_str(&read);
+                }
+            },
             Some(other) => {
                 out.push('\\');
                 out.push(other);
@@ -460,11 +467,44 @@ fn unescape_double_quoted(value: &str) -> String {
     out
 }
 
-/// Emits a value that re-parses identically, quoting only when necessary.
+/// The two hex digits of a `\xXX` escape, or whatever was read instead.
+fn hex_pair(chars: &mut std::str::Chars<'_>) -> Result<u8, String> {
+    let mut read = String::new();
+    for _ in 0..2 {
+        match chars.next() {
+            Some(c) => read.push(c),
+            None => return Err(read),
+        }
+    }
+    u8::from_str_radix(&read, 16).map_err(|_| read)
+}
+
+/// Whether a YAML parser would read the plain scalar as a bool, a null, or a
+/// number: the core schema, the YAML 1.1 words many parsers still honour, and
+/// anything numeric-looking, dates included. Erring towards `true` only adds
+/// quotes.
+fn reads_as_non_string(value: &str) -> bool {
+    const WORDS: [&str; 12] = [
+        "true", "false", "yes", "no", "on", "off", "y", "n", "null", "~", ".inf", ".nan",
+    ];
+    let lower = value.to_ascii_lowercase();
+    if WORDS.contains(&lower.trim_start_matches(['+', '-'])) {
+        return true;
+    }
+    value.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '+')
+        && value.chars().all(|c| {
+            c.is_ascii_hexdigit()
+                || matches!(c, 'x' | 'X' | 'o' | 'O' | '_' | '.' | ':' | '+' | '-')
+        })
+}
+
+/// Emits a value that re-parses identically and that a YAML parser reads as
+/// the same string, quoting only when necessary.
 fn quote(value: &str) -> String {
     let needs_quoting = value.is_empty()
         || value.trim() != value
-        || value.contains(['\n', '\r', '\t', '"'])
+        || value.contains(|c: char| c == '"' || c.is_control())
+        || reads_as_non_string(value)
         || value.contains(": ")
         || value.contains(" #")
         || value.ends_with(':')
@@ -474,13 +514,22 @@ fn quote(value: &str) -> String {
     if !needs_quoting {
         return value.to_string();
     }
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    format!("\"{escaped}\"")
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // Every control character sits below U+0100, which `\xXX` covers.
+            c if c.is_control() => out.push_str(&format!("\\x{:02X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -512,6 +561,68 @@ mod tests {
             SkillDoc::parse("---\nname: a\ndescription: d\n- Read\n---\n").unwrap_err(),
             FrontmatterError::NotAMapping("- Read".to_string())
         );
+    }
+
+    /// The spec's `metadata` is string to string. A source ID of `123` or an
+    /// upstream name of `true` used to be written bare, which a YAML parser
+    /// reads as an integer and a bool.
+    #[test]
+    fn values_yaml_would_not_read_as_strings_are_quoted() {
+        let mut doc = parse("---\nname: a\ndescription: d\n---\n");
+        let typed = [
+            "123",
+            "true",
+            "False",
+            "NO",
+            "null",
+            "~",
+            "1e3",
+            "0x1F",
+            "0o17",
+            "2024-01-01",
+            "12:30",
+            ".5",
+            "+1",
+            "-.inf",
+            ".NaN",
+            "1_000",
+        ];
+        let plain = ["v1.2", "abc", "git:abc123", "123-true", "mp", "e3", "x1"];
+        for (index, value) in typed.iter().chain(&plain).enumerate() {
+            doc.frontmatter
+                .set_in("metadata", &format!("k{index}"), *value);
+        }
+
+        let rendered = doc.render();
+
+        for value in typed {
+            assert!(rendered.contains(&format!(": \"{value}\"\n")), "{value}");
+        }
+        for value in plain {
+            assert!(rendered.contains(&format!(": {value}\n")), "{value}");
+        }
+        let reread = parse(&rendered);
+        for (index, value) in typed.iter().chain(&plain).enumerate() {
+            assert_eq!(
+                reread.frontmatter.get_in("metadata", &format!("k{index}")),
+                Some(*value)
+            );
+        }
+    }
+
+    /// YAML forbids raw control characters, and an upstream `name:` is copied
+    /// into `sm-upstream-name`.
+    #[test]
+    fn control_characters_are_escaped_and_read_back() {
+        let mut doc = parse("---\nname: a\ndescription: d\n---\n");
+        let value = "hand\u{1b}off\u{0}\u{7f}\u{85}";
+        doc.frontmatter.set("name", value);
+
+        let rendered = doc.render();
+
+        assert!(rendered.contains("name: \"hand\\x1Boff\\x00\\x7F\\x85\"\n"));
+        assert_eq!(parse(&rendered).name(), value);
+        assert_eq!(unquote("\"a\\xZZb\\x4\""), "a\\xZZb\\x4");
     }
 
     #[test]
