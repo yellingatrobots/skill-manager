@@ -90,6 +90,9 @@ pub fn run(cli: Cli) -> Result<i32> {
         } => {
             let report = update::run(&paths, source_id.as_deref(), no_apply)?;
             println!("updated {}", list(&report.updated));
+            for change in &report.changes {
+                println!("  {change}");
+            }
             if let Some(applied) = &report.applied {
                 print_apply(applied);
             }

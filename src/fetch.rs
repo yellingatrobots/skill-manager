@@ -38,6 +38,17 @@ pub fn commit_of(coordinate: &str) -> Option<&str> {
     coordinate.strip_prefix("git:")
 }
 
+/// A coordinate cut to twelve characters after its prefix, for listings.
+pub fn short_coordinate(coordinate: &str) -> String {
+    match coordinate.split_once(':') {
+        Some((prefix, rest)) => {
+            let head: String = rest.chars().take(12).collect();
+            format!("{prefix}:{head}")
+        }
+        None => coordinate.to_string(),
+    }
+}
+
 /// A full object name, as `git rev-parse` prints it: SHA-1 or SHA-256 in hex.
 pub fn is_commit_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
@@ -258,6 +269,18 @@ mod tests {
     fn coordinates_round_trip() {
         assert_eq!(commit_of(&git_coordinate("abc123")), Some("abc123"));
         assert_eq!(commit_of("sha256:aa"), None);
+    }
+
+    #[test]
+    fn a_short_coordinate_keeps_the_prefix_and_twelve_characters() {
+        assert_eq!(
+            short_coordinate("git:0123456789abcdef0123"),
+            "git:0123456789ab"
+        );
+        assert_eq!(short_coordinate("git:abc"), "git:abc");
+        assert_eq!(short_coordinate("unprefixed"), "unprefixed");
+        // Cut by character: a byte offset could land inside one.
+        assert_eq!(short_coordinate("x:ééééééééééééé"), "x:éééééééééééé");
     }
 
     #[test]

@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 #[derive(Debug)]
 pub struct UpdateReport {
     pub updated: Vec<String>,
+    /// One line per skill whose lock entry changed.
+    pub changes: Vec<String>,
     pub applied: Option<ApplyReport>,
     pub failures: Failures,
 }
@@ -38,8 +40,10 @@ pub fn run(paths: &Paths, source_id: Option<&str>, no_apply: bool) -> Result<Upd
         staged.insert(source.source_id.clone(), locked);
     }
 
+    let before = previous.clone();
     let lock = merge(&manifest, previous, staged, source_id);
     lock.write(&paths.lock)?;
+    let changes = describe_changes(&before, &lock, &selected);
 
     let unlockable = unlockable_selections(&manifest, &lock);
     for missing in &unlockable {
@@ -64,9 +68,40 @@ pub fn run(paths: &Paths, source_id: Option<&str>, no_apply: bool) -> Result<Upd
             .iter()
             .map(|source| source.source_id.clone())
             .collect(),
+        changes,
         applied,
         failures,
     })
+}
+
+/// What resolving the selected sources did to each skill's lock entry.
+fn describe_changes(before: &Lock, after: &Lock, selected: &[&Source]) -> Vec<String> {
+    let none = BTreeMap::new();
+    let mut changes = Vec::new();
+    for source in selected {
+        let source_id = &source.source_id;
+        let old = before.sources.get(source_id).map_or(&none, |s| &s.skills);
+        let new = after.sources.get(source_id).map_or(&none, |s| &s.skills);
+        for (skill, entry) in new {
+            let name = namespaced(source_id, skill);
+            let to = fetch::short_coordinate(&entry.coordinate);
+            match old.get(skill) {
+                None => changes.push(format!("{name}: added at {to}")),
+                Some(previous) if previous == entry => {}
+                Some(previous) if previous.coordinate == entry.coordinate => {
+                    changes.push(format!("{name}: content changed at {to}"));
+                }
+                Some(previous) => changes.push(format!(
+                    "{name}: {} -> {to}",
+                    fetch::short_coordinate(&previous.coordinate)
+                )),
+            }
+        }
+        for name in old.keys().filter(|name| !new.contains_key(*name)) {
+            changes.push(format!("{}: removed", namespaced(source_id, name)));
+        }
+    }
+    changes
 }
 
 fn select_sources<'a>(manifest: &'a Manifest, source_id: Option<&str>) -> Result<Vec<&'a Source>> {
@@ -362,6 +397,63 @@ mod tests {
         let hydrated = crate::commands::hydrate::run(&home.paths).unwrap();
         assert!(hydrated.failures.is_empty(), "{:?}", hydrated.failures);
         assert_eq!(hydrated.added, ["mp-solo"]);
+    }
+
+    /// `update` used to print only the source IDs it resolved. Each skill
+    /// whose lock entry changed is now listed with where it moved from and to.
+    #[test]
+    fn reports_what_each_update_did_to_every_skill() {
+        let home = home();
+        let upstream = git_origin(&[
+            ("handoff/SKILL.md", &skill_text("handoff", "one\n")),
+            ("tdd/SKILL.md", &skill_text("tdd", "one\n")),
+            ("steady/SKILL.md", &skill_text("steady", "one\n")),
+        ]);
+        write_manifest(
+            &home,
+            &format!(
+                "version = 1\n[sources.mp]\ngit = \"{}\"\n",
+                upstream.path().display()
+            ),
+        );
+        let short = |home: &Home, skill: &str| {
+            let lock = Lock::read(&home.paths.lock).unwrap();
+            fetch::short_coordinate(&lock.skill("mp", skill).unwrap().coordinate)
+        };
+
+        let first = run(&home.paths, None, true).unwrap();
+        let old = short(&home, "handoff");
+        assert_eq!(
+            first.changes,
+            [
+                format!("mp-handoff: added at {old}"),
+                format!("mp-steady: added at {old}"),
+                format!("mp-tdd: added at {old}"),
+            ]
+        );
+
+        fs::remove_dir_all(upstream.path().join("tdd")).unwrap();
+        git_commit(
+            &upstream,
+            &[
+                ("handoff/SKILL.md", &skill_text("handoff", "two\n")),
+                ("wizard/SKILL.md", &skill_text("wizard", "one\n")),
+            ],
+        );
+        let second = run(&home.paths, None, true).unwrap();
+        let new = short(&home, "handoff");
+        assert_ne!(old, new);
+        assert_eq!(
+            second.changes,
+            [
+                format!("mp-handoff: {old} -> {new}"),
+                format!("mp-steady: {old} -> {new}"),
+                format!("mp-wizard: added at {new}"),
+                "mp-tdd: removed".to_string(),
+            ]
+        );
+
+        assert!(run(&home.paths, None, true).unwrap().changes.is_empty());
     }
 
     #[test]

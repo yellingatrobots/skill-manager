@@ -18,7 +18,9 @@ skills deploy, and the command exits non-zero.
 Resolves and fetches every remote source, or one source when a source ID is
 provided, then atomically replaces the lock beside the manifest. Unpinned sources
 move to the current tip of declared intent; pinned sources resolve to the same
-coordinate. Successful updates invoke `apply` unless `--no-apply` is passed.
+coordinate. It lists each skill whose lock entry changed — added, removed, or
+moved from one coordinate to another. Successful updates invoke `apply` unless
+`--no-apply` is passed.
 
 Selected sources are staged before the lock changes. A source resolution or
 fetch failure leaves the lock unchanged and does not invoke `apply`. A
@@ -70,7 +72,8 @@ names drop the `sm-` prefix the frontmatter needs: `source_id`, `source_kind`,
 Read-only full convergence check. It verifies referenced store digests,
 generated output, local-path sources against their working trees, the current
 generation, target symlinks, and the absence of stale or foreign deployed
-entries. Historical store entries not referenced by the current lock are
+entries. When the store lacks a referenced entry it reports each one and stops
+there: the deployed tree cannot be checked against content that is not present. Historical store entries not referenced by the current lock are
 ignored.
 
 ## Concurrency

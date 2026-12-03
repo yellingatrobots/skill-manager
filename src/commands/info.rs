@@ -172,7 +172,7 @@ pub fn render_line(record: &Provenance) -> String {
         "{}  {}  {}",
         record.name,
         record.source_url,
-        short(&record.upstream_coordinate)
+        crate::fetch::short_coordinate(&record.upstream_coordinate)
     )
 }
 
@@ -198,13 +198,6 @@ pub fn render_detail(record: &Provenance) -> String {
     }
     line("deployed_path", &record.deployed_path);
     out
-}
-
-fn short(coordinate: &str) -> String {
-    match coordinate.split_once(':') {
-        Some((prefix, rest)) if rest.len() > 12 => format!("{prefix}:{}", &rest[..12]),
-        _ => coordinate.to_string(),
-    }
 }
 
 #[cfg(test)]
