@@ -248,10 +248,19 @@ fn build_transport(source_id: &str, key: &str, value: String) -> Result<Transpor
             }
             Ok(Transport::WellKnown { endpoint: value })
         }
-        "path" => Ok(Transport::Path {
-            resolved: expand_tilde(&value),
-            configured: value,
-        }),
+        "path" => {
+            let resolved = expand_tilde(&value);
+            // A relative path would name a different directory per working directory.
+            if !resolved.is_absolute() {
+                return Err(invalid(format!(
+                    "source `{source_id}` has a `path` that is neither absolute nor under `~/`: {value}"
+                )));
+            }
+            Ok(Transport::Path {
+                resolved,
+                configured: value,
+            })
+        }
         _ => unreachable!("transport keys are enumerated above"),
     }
 }
@@ -370,6 +379,24 @@ mod tests {
         assert!(
             error("version = 1\n[sources.mp]\ngithub = \"o/r\"\nref = \"\"\n").contains("`ref`")
         );
+    }
+
+    /// A relative `path` resolved against wherever the command happened to
+    /// run, so the same manifest deployed different content per directory.
+    #[test]
+    fn rejects_a_local_path_that_is_not_absolute_or_under_the_home_directory() {
+        for relative in ["skills", "./skills", "../skills", "~other/skills"] {
+            let message = error(&format!(
+                "version = 1\n[sources.me]\npath = \"{relative}\"\n"
+            ));
+            assert!(
+                message.contains("neither absolute nor under `~/`"),
+                "{message}"
+            );
+        }
+        parse("version = 1\n[sources.me]\npath = \"/srv/skills\"\n");
+        parse("version = 1\n[sources.me]\npath = \"~/skills\"\n");
+        parse("version = 1\n[sources.me]\npath = \"~\"\n");
     }
 
     #[test]

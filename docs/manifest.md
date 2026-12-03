@@ -47,8 +47,9 @@ Optional keys:
   directory
 - `skills` — every source type; selects directory names, omitted means all
 
-A leading `~` in a path is expanded. Environment-variable interpolation is
-not supported.
+A `path` is absolute or starts with `~/`, which is expanded; a relative path is
+an error, because it would name a different directory depending on where the
+command runs. Environment-variable interpolation is not supported.
 
 ## Validation
 
