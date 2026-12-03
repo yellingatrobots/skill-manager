@@ -225,7 +225,7 @@ fn confirm_available(
         .sources
         .entry(source.source_id.clone())
         .or_insert_with(|| locked.clone());
-    entry.kind = locked.kind.clone();
+    entry.kind = locked.kind;
     entry.url = locked.url.clone();
     entry.git_ref = locked.git_ref.clone();
     entry.dir = locked.dir.clone();

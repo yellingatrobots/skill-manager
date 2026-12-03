@@ -4,7 +4,7 @@ use crate::error::{Error, Failures, Result};
 use crate::fetch;
 use crate::generate::namespaced;
 use crate::git;
-use crate::lock::{self, LockedSkill, LockedSource};
+use crate::lock::{self, LockedSkill, LockedSource, SourceKind};
 use crate::paths::Paths;
 use crate::skill::is_valid_name;
 use crate::store::Store;
@@ -28,9 +28,13 @@ pub fn run(paths: &Paths) -> Result<HydrateReport> {
         if missing.is_empty() {
             continue;
         }
-        let outcome = match source.kind.as_str() {
-            "well_known" => hydrate_archives(source_id, source, &missing, &store, &mut report),
-            _ => hydrate_git(source_id, source, &missing, &store, &mut report),
+        let outcome = match source.kind {
+            SourceKind::WellKnown => {
+                hydrate_archives(source_id, source, &missing, &store, &mut report)
+            }
+            SourceKind::Git | SourceKind::GitHub => {
+                hydrate_git(source_id, source, &missing, &store, &mut report)
+            }
         };
         if let Err(error) = outcome {
             report.failures.push(format!("{source_id}: {error}"));
@@ -55,7 +59,8 @@ fn missing_skills<'a>(
                 .push(format!("`{name}` is not a valid skill name"));
             continue;
         }
-        if !is_inside(&skill.path) && source.kind != "well_known" {
+        // A well-known path is the archive's URL, never joined onto a directory.
+        if source.kind != SourceKind::WellKnown && !is_inside(&skill.path) {
             report.failures.push(format!(
                 "{name}: path `{}` is not inside the source",
                 skill.path

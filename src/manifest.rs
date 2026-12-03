@@ -2,6 +2,7 @@
 //! file a human edits.
 
 use crate::error::{Error, Result};
+use crate::lock::SourceKind;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,16 @@ impl Transport {
             Transport::GitHub { repo } => format!("https://github.com/{repo}.git"),
             Transport::WellKnown { endpoint } => endpoint.clone(),
             Transport::Path { configured, .. } => configured.clone(),
+        }
+    }
+
+    /// The kind this transport is locked as; a local path is never locked.
+    pub fn lock_kind(&self) -> Option<SourceKind> {
+        match self {
+            Transport::Git { .. } => Some(SourceKind::Git),
+            Transport::GitHub { .. } => Some(SourceKind::GitHub),
+            Transport::WellKnown { .. } => Some(SourceKind::WellKnown),
+            Transport::Path { .. } => None,
         }
     }
 
@@ -461,6 +472,11 @@ mod tests {
 
         assert_eq!(manifest.sources["kepano"].dir.as_deref(), Some("skills"));
         assert_eq!(manifest.sources["likec4"].transport.kind(), "well_known");
+        for source in manifest.sources.values() {
+            let locked_as = source.transport.lock_kind().map(SourceKind::as_str);
+            let expected = (!source.transport.is_local()).then(|| source.transport.kind());
+            assert_eq!(locked_as, expected);
+        }
         assert!(manifest.sources["me"].transport.is_local());
         assert!(manifest.sources["me"].selects("anything"));
     }

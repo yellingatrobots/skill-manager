@@ -116,7 +116,10 @@ pub(crate) fn stage_selection(
     required: &[String],
 ) -> Result<LockedSource> {
     let mut locked = LockedSource {
-        kind: source.transport.kind().to_string(),
+        kind: source
+            .transport
+            .lock_kind()
+            .expect("only remote sources are staged"),
         url: source.transport.url(),
         git_ref: source.git_ref.clone(),
         dir: source.dir.clone(),

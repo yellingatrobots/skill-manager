@@ -27,13 +27,13 @@ pub fn check_drift(manifest: &Manifest, lock: &Lock) -> Result<()> {
             return Err(drift(format!("source `{source_id}` has no lock entry")));
         };
         let expected = (
-            source.transport.kind().to_string(),
+            source.transport.lock_kind(),
             source.transport.url(),
             source.git_ref.clone(),
             source.dir.clone(),
         );
         let found = (
-            locked.kind.clone(),
+            Some(locked.kind),
             locked.url.clone(),
             locked.git_ref.clone(),
             locked.dir.clone(),
@@ -41,7 +41,14 @@ pub fn check_drift(manifest: &Manifest, lock: &Lock) -> Result<()> {
         if expected != found {
             return Err(drift(format!(
                 "source `{source_id}` no longer matches its lock entry ({} {} ref={:?} dir={:?} locked as {} {} ref={:?} dir={:?})",
-                expected.0, expected.1, expected.2, expected.3, found.0, found.1, found.2, found.3
+                source.transport.kind(),
+                expected.1,
+                expected.2,
+                expected.3,
+                locked.kind.as_str(),
+                found.1,
+                found.2,
+                found.3
             )));
         }
         for selected in source.skills.iter().flatten() {

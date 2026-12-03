@@ -22,10 +22,32 @@ pub struct LockedSkill {
     pub digest: String,
 }
 
+/// The transports that resolve to a lock entry. A local path has none: it is
+/// read from its working tree (ADR-0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum SourceKind {
+    #[serde(rename = "git")]
+    Git,
+    #[serde(rename = "github")]
+    GitHub,
+    #[serde(rename = "well_known")]
+    WellKnown,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::Git => "git",
+            SourceKind::GitHub => "github",
+            SourceKind::WellKnown => "well_known",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockedSource {
-    pub kind: String,
+    pub kind: SourceKind,
     pub url: String,
     #[serde(rename = "ref")]
     pub git_ref: Option<String>,
@@ -79,7 +101,7 @@ impl Lock {
         let mut out = format!("version = {LOCK_VERSION}\n");
         for (source_id, source) in &self.sources {
             out.push_str(&format!("\n[sources.{}]\n", key(source_id)));
-            out.push_str(&entry("kind", &source.kind));
+            out.push_str(&entry("kind", source.kind.as_str()));
             out.push_str(&entry("url", &source.url));
             if let Some(git_ref) = &source.git_ref {
                 out.push_str(&entry("ref", git_ref));
@@ -176,7 +198,7 @@ mod tests {
         sources.insert(
             "mp".to_string(),
             LockedSource {
-                kind: "github".into(),
+                kind: SourceKind::GitHub,
                 url: "https://github.com/mattpocock/skills.git".into(),
                 git_ref: Some("main".into()),
                 dir: None,
@@ -260,6 +282,32 @@ mod tests {
 
         assert!(rendered.contains("hand\\u001Boff\\u0000\\u0008\\u007F\\u0085"));
         assert_eq!(Lock::parse(&rendered).unwrap(), lock);
+    }
+
+    /// The kind decides how `hydrate` fetches; anything unknown, a local
+    /// `path` included, used to be fetched as if it were git.
+    #[test]
+    fn reads_the_three_remote_kinds_and_rejects_any_other() {
+        for (text, kind) in [
+            ("git", SourceKind::Git),
+            ("github", SourceKind::GitHub),
+            ("well_known", SourceKind::WellKnown),
+        ] {
+            let lock = Lock::parse(&format!(
+                "version = 1\n[sources.mp]\nkind = \"{text}\"\nurl = \"u\"\n"
+            ))
+            .unwrap();
+            assert_eq!(lock.sources["mp"].kind, kind);
+            assert_eq!(kind.as_str(), text);
+        }
+        for unknown in ["path", "svn", "GitHub", ""] {
+            let error = Lock::parse(&format!(
+                "version = 1\n[sources.mp]\nkind = \"{unknown}\"\nurl = \"u\"\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("unknown variant"), "{error}");
+        }
     }
 
     #[test]
