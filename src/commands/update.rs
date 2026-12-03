@@ -530,6 +530,7 @@ mod tests {
         );
         write_manifest(&home, &both);
         run(&home.paths, None, false).unwrap();
+        assert!(home.paths.targets[0].join("kp-tdd").exists());
 
         write_manifest(
             &home,
@@ -543,7 +544,7 @@ mod tests {
         let lock = Lock::read(&home.paths.lock).unwrap();
         assert!(lock.sources.contains_key("mp"));
         assert!(!lock.sources.contains_key("kp"));
-        assert!(!home.paths.targets[0].join("kp:tdd").exists());
+        assert!(!home.paths.targets[0].join("kp-tdd").exists());
     }
 
     #[test]

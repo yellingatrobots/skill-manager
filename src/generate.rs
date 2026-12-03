@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// The built-in skill deployed on every `apply`.
 pub const BUILTIN_SOURCE_ID: &str = "sm";
-/// Separates source_id from skill in a deployed name. A hyphen keeps that name
+/// Separates source ID from skill in a deployed name. A hyphen keeps that name
 /// inside the shape the agent-skills spec allows for `name:` (ADR-0013).
 pub const SEPARATOR: char = '-';
 /// The frontmatter key the agent-skills spec reserves for custom keys. It is
@@ -36,7 +36,7 @@ pub fn namespaced(source_id: &str, skill: &str) -> String {
     format!("{source_id}{SEPARATOR}{skill}")
 }
 
-/// Splits at the first separator: an source_id never contains one (ADR-0013).
+/// Splits at the first separator: a source ID never contains one (ADR-0013).
 pub fn split_namespaced(name: &str) -> Option<(&str, &str)> {
     let (source_id, skill) = name.split_once(SEPARATOR)?;
     (!source_id.is_empty() && !skill.is_empty()).then_some((source_id, skill))

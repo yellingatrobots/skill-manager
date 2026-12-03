@@ -7,16 +7,16 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Reserved for the built-in `sm:provenance` skill (ADR-0002).
+/// Reserved for the built-in `sm-provenance` skill (ADR-0002).
 pub const RESERVED_SOURCE_ID: &str = "sm";
 pub const MANIFEST_VERSION: i64 = 1;
 
 /// Written on first run: a valid manifest whose every source is a commented example.
 pub const TEMPLATE: &str = r#"version = 1
 
-# Each [sources.<source-id>] table declares one upstream, and the source_id namespaces
+# Each [sources.<source-id>] table declares one upstream, and the source ID namespaces
 # every skill it deploys. Uncomment an example and adjust it, or run
-# `skill-manager add <source-id>:<skill>` to select a skill under a source.
+# `skill-manager add <source-id>-<skill>` to select a skill under a source.
 
 # [sources.mp]
 # github = "mattpocock/skills"
@@ -416,6 +416,7 @@ mod tests {
         assert!(manifest.sources.is_empty());
         assert!(TEMPLATE.contains("# [sources.mp]"));
         assert!(TEMPLATE.contains("# github = "));
+        assert!(TEMPLATE.contains("`skill-manager add <source-id>-<skill>`"));
     }
 
     #[test]
