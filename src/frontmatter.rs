@@ -242,6 +242,9 @@ fn parse_block(block: &str) -> Result<Frontmatter, FrontmatterError> {
             let (value, consumed) = read_indented_block(&lines[index..]);
             index += consumed;
             value
+        } else if rest.is_empty() && starts_unindented_sequence(&lines[index..]) {
+            index += unindented_sequence_len(&lines[index..]);
+            Value::Opaque
         } else if let Some(style) = block_scalar_style(rest) {
             let (text, consumed) = read_block_scalar(&lines[index..], style);
             index += consumed;
@@ -328,6 +331,33 @@ fn starts_indented_block(lines: &[&str]) -> bool {
     lines
         .first()
         .is_some_and(|line| !line.trim().is_empty() && line.starts_with(char::is_whitespace))
+}
+
+fn is_sequence_item(line: &str) -> bool {
+    line == "-" || line.starts_with("- ")
+}
+
+/// YAML lets a block sequence sit at its key's own indent — `key:` then
+/// `- item` — and several emitters write lists that way.
+fn starts_unindented_sequence(lines: &[&str]) -> bool {
+    lines.first().is_some_and(|line| is_sequence_item(line))
+}
+
+/// How many lines the sequence spans: its items, their indented continuation
+/// lines, and blank lines between them. Blank lines after the last are not
+/// part of it.
+fn unindented_sequence_len(lines: &[&str]) -> usize {
+    let mut len = 0;
+    for (index, line) in lines.iter().enumerate() {
+        let blank = line.trim().is_empty();
+        let belongs = is_sequence_item(line) || (!blank && line.starts_with(char::is_whitespace));
+        if belongs {
+            len = index + 1;
+        } else if !blank {
+            break;
+        }
+    }
+    len
 }
 
 /// Reads the indented block under a bare `key:`. A run of `key: value` lines
@@ -459,6 +489,29 @@ mod tests {
 
     fn parse(text: &str) -> SkillDoc {
         SkillDoc::parse(text).unwrap()
+    }
+
+    /// PyYAML and others write a list at its key's own indent. Such a skill
+    /// used to be rejected as "not `key: value`"; the list is now kept
+    /// verbatim like any other shape this parser does not model.
+    #[test]
+    fn keeps_a_sequence_written_at_its_keys_indent() {
+        let text = "---\nname: handoff\nallowed-tools:\n- Read\n- name: Bash\n  args: [ls]\n\n- Grep\n\ndescription: d\ntags:\n-\n  a\n---\nbody\n";
+
+        let doc = parse(text);
+
+        assert_eq!(doc.frontmatter.get("description"), Some("d"));
+        assert_eq!(doc.frontmatter.get("allowed-tools"), None);
+        assert!(!doc.frontmatter.is_extensible_map("allowed-tools"));
+        assert_eq!(doc.render(), text);
+    }
+
+    #[test]
+    fn a_dash_line_without_a_bare_key_before_it_is_still_rejected() {
+        assert_eq!(
+            SkillDoc::parse("---\nname: a\ndescription: d\n- Read\n---\n").unwrap_err(),
+            FrontmatterError::NotAMapping("- Read".to_string())
+        );
     }
 
     #[test]
