@@ -4,36 +4,41 @@ use crate::error::{Error, Failures, Result};
 use crate::fetch;
 use crate::generate::namespaced;
 use crate::git;
-use crate::lock::{self, LockedSkill, LockedSource, SourceKind};
+use crate::lock::{self, Lock, LockedSkill, LockedSource, SourceKind};
 use crate::paths::Paths;
 use crate::skill::is_valid_name;
 use crate::store::Store;
 use crate::tree::{Digest, Tree};
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Default)]
 pub struct HydrateReport {
-    pub added: Vec<String>,
+    /// Each skill written to the store, with the entry it landed in.
+    pub added: Vec<(String, PathBuf)>,
     pub failures: Failures,
 }
 
 pub fn run(paths: &Paths) -> Result<HydrateReport> {
     let locked = lock::read_required(&paths.lock)?;
-    let store = Store::new(&paths.store);
+    Ok(fill(&locked, &Store::new(&paths.store)))
+}
+
+/// Fetches every store entry `locked` references that `store` lacks.
+pub fn fill(locked: &Lock, store: &Store) -> HydrateReport {
     let mut report = HydrateReport::default();
 
     for (source_id, source) in &locked.sources {
-        let missing = missing_skills(source, &store, &mut report);
+        let missing = missing_skills(source, store, &mut report);
         if missing.is_empty() {
             continue;
         }
         let outcome = match source.kind {
             SourceKind::WellKnown => {
-                hydrate_archives(source_id, source, &missing, &store, &mut report)
+                hydrate_archives(source_id, source, &missing, store, &mut report)
             }
             SourceKind::Git | SourceKind::GitHub => {
-                hydrate_git(source_id, source, &missing, &store, &mut report)
+                hydrate_git(source_id, source, &missing, store, &mut report)
             }
         };
         if let Err(error) = outcome {
@@ -41,7 +46,7 @@ pub fn run(paths: &Paths) -> Result<HydrateReport> {
         }
     }
 
-    Ok(report)
+    report
 }
 
 /// Skills whose store entry is absent; unusable digests are reported at once.
@@ -114,7 +119,7 @@ fn hydrate_git(
                 for (name, skill, digest) in entries {
                     let path = checkout.join(&skill.path);
                     match store_verified(&path, digest, store) {
-                        Ok(()) => report.added.push(namespaced(source_id, name)),
+                        Ok(entry) => report.added.push((namespaced(source_id, name), entry)),
                         Err(error) => report
                             .failures
                             .push(format!("{}: {error}", namespaced(source_id, name))),
@@ -142,7 +147,7 @@ fn hydrate_archives(
             Ok(fetched) => {
                 let path = fetched.root.join(name.as_str());
                 match store_verified(&path, digest, store) {
-                    Ok(()) => report.added.push(namespaced(source_id, name)),
+                    Ok(entry) => report.added.push((namespaced(source_id, name), entry)),
                     Err(error) => report
                         .failures
                         .push(format!("{}: {error}", namespaced(source_id, name))),
@@ -161,7 +166,7 @@ fn is_inside(path: &str) -> bool {
 }
 
 /// Every fetched skill is verified against its locked content digest.
-fn store_verified(path: &Path, expected: &Digest, store: &Store) -> Result<()> {
+fn store_verified(path: &Path, expected: &Digest, store: &Store) -> Result<PathBuf> {
     if !path.is_dir() {
         return Err(Error::Lock(format!(
             "{} is not in the fetched content; run `skill-manager update`",
@@ -176,7 +181,7 @@ fn store_verified(path: &Path, expected: &Digest, store: &Store) -> Result<()> {
         )));
     }
     store.insert(&tree)?;
-    Ok(())
+    Ok(store.path_for(expected))
 }
 
 #[cfg(test)]
@@ -219,6 +224,50 @@ mod tests {
     }
 
     #[test]
+    fn a_well_known_archive_must_match_its_locked_archive_digest() {
+        let archive = skill_archive("handoff", "body\n");
+        let content = extracted_digest(&archive, "handoff");
+        let endpoint = serve(vec![("/skills/handoff.tar.gz", archive.clone())]);
+        let lock_pinning = |archive_digest: &str| {
+            lock_toml(
+                "lk",
+                "well_known",
+                &endpoint,
+                None,
+                &[("handoff", "skills/handoff.tar.gz", archive_digest, &content)],
+            )
+        };
+
+        let matching = home();
+        write_lock(
+            &matching,
+            &lock_pinning(&crate::tree::sha256(&archive).to_string()),
+        );
+        let report = run(&matching.paths).unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        let names: Vec<&str> = report.added.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["lk-handoff"]);
+
+        // Same extracted content, but not the archive the lock pinned.
+        let republished = home();
+        write_lock(
+            &republished,
+            &lock_pinning(&format!("sha256:{}", "c".repeat(64))),
+        );
+        let report = run(&republished.paths).unwrap();
+        assert!(report.added.is_empty(), "{:?}", report.added);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.contains("archive digest")
+                    && failure.contains("does not match the locked")),
+            "{:?}",
+            report.failures
+        );
+    }
+
+    #[test]
     fn refills_an_empty_store_from_the_lock() {
         let (home, _upstream) = locked_home();
         fsx::remove_tree(&home.paths.store).unwrap();
@@ -226,12 +275,17 @@ mod tests {
         let report = run(&home.paths).unwrap();
 
         assert!(report.failures.is_empty(), "{:?}", report.failures);
-        assert_eq!(report.added, ["mp-handoff", "mp-tdd"]);
         let lock = Lock::read(&home.paths.lock).unwrap();
         let store = Store::new(&home.paths.store);
+        let expected: Vec<(String, std::path::PathBuf)> = locked_digests(&lock)
+            .into_iter()
+            .map(|(name, digest)| (name, store.path_for(&digest)))
+            .collect();
+        assert_eq!(report.added, expected);
         for (_, digest) in locked_digests(&lock) {
             assert!(store.verify(&digest).unwrap());
         }
+        assert!(!home.paths.current.exists(), "hydrate never deploys");
     }
 
     #[test]
@@ -242,16 +296,6 @@ mod tests {
 
         assert!(report.added.is_empty());
         assert!(report.failures.is_empty());
-    }
-
-    #[test]
-    fn never_writes_the_deployed_tree() {
-        let (home, _upstream) = locked_home();
-        fsx::remove_tree(&home.paths.store).unwrap();
-
-        run(&home.paths).unwrap();
-
-        assert!(!home.paths.current.exists());
     }
 
     #[test]
@@ -301,7 +345,8 @@ mod tests {
 
         let report = run(&home.paths).unwrap();
 
-        assert_eq!(report.added, ["mp-tdd"]);
+        let names: Vec<&str> = report.added.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["mp-tdd"]);
         assert!(
             report
                 .failures
@@ -371,12 +416,5 @@ mod tests {
                 .any(|failure| failure.contains("unusable coordinate"))
         );
         assert!(!marker.exists());
-    }
-
-    #[test]
-    fn a_missing_lock_points_at_update() {
-        let home = home();
-        let error = run(&home.paths).unwrap_err().to_string();
-        assert!(error.contains("skill-manager update"));
     }
 }

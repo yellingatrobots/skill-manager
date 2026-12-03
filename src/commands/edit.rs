@@ -5,19 +5,28 @@ use crate::commands::update;
 use crate::error::{Error, Failures, Result};
 use crate::fsx;
 use crate::generate::{namespaced, split_namespaced};
-use crate::lock::Lock;
+use crate::lock::{self, Lock, SourceDiff};
 use crate::manifest::{Manifest, Source};
 use crate::manifest_edit::{self, Edit};
 use crate::paths::Paths;
 use crate::skill;
 use crate::store::Store;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub struct EditReport {
     pub changed: Vec<String>,
     /// Selections that were already in the requested state.
     pub unchanged: Vec<String>,
+    /// The manifest file written, when any selection changed.
+    pub manifest: Option<PathBuf>,
+    /// The lock file written; only `add` writes it.
+    pub lock: Option<PathBuf>,
+    /// How the written lock differs, for the sources `add` resolved.
+    pub lock_changes: Vec<SourceDiff>,
+    /// Store entries the preflight fetch added, by namespaced skill.
+    pub stored: Vec<(String, PathBuf)>,
     pub applied: Option<ApplyReport>,
     pub failures: Failures,
 }
@@ -97,19 +106,28 @@ pub fn add(paths: &Paths, requested: &[String]) -> Result<EditReport> {
         }
     }
 
+    let stored = update::stored_entries(&store, &staged);
     if changed.is_empty() {
         return Ok(EditReport {
             changed,
             unchanged,
+            manifest: None,
+            lock: None,
+            lock_changes: Vec::new(),
+            stored,
             applied: None,
             failures,
         });
     }
 
     let manifest = Manifest::parse(&edited)?;
-    fsx::write_atomic(&paths.manifest, edited.as_bytes())?;
-    staged.write(&paths.lock)?;
-    let applied = apply::run_with(paths, &manifest, &staged)?;
+    let manifest_written = fsx::write_atomic(&paths.manifest, edited.as_bytes())?;
+    let lock_written = staged.write(&paths.lock)?;
+    let lock_changes = lock::diff(&lock, &staged)
+        .into_iter()
+        .filter(|source| source.changed() || wanted.contains_key(&source.source_id))
+        .collect();
+    let applied = apply::run_with(paths, &manifest, &staged, apply::Network::Allowed)?;
     for failure in applied.failures.iter() {
         failures.push(failure);
     }
@@ -117,6 +135,10 @@ pub fn add(paths: &Paths, requested: &[String]) -> Result<EditReport> {
     Ok(EditReport {
         changed,
         unchanged,
+        manifest: Some(manifest_written),
+        lock: Some(lock_written),
+        lock_changes,
+        stored,
         applied: Some(applied),
         failures,
     })
@@ -154,15 +176,19 @@ pub fn remove(paths: &Paths, requested: &[String]) -> Result<EditReport> {
         return Ok(EditReport {
             changed,
             unchanged,
+            manifest: None,
+            lock: None,
+            lock_changes: Vec::new(),
+            stored: Vec::new(),
             applied: None,
             failures: Failures::new(),
         });
     }
 
     let manifest = Manifest::parse(&edited)?;
-    fsx::write_atomic(&paths.manifest, edited.as_bytes())?;
+    let manifest_written = fsx::write_atomic(&paths.manifest, edited.as_bytes())?;
     let lock = Lock::read(&paths.lock)?;
-    let applied = apply::run_with(paths, &manifest, &lock)?;
+    let applied = apply::run_with(paths, &manifest, &lock, apply::Network::Allowed)?;
     let mut failures = Failures::new();
     for failure in applied.failures.iter() {
         failures.push(failure);
@@ -171,6 +197,10 @@ pub fn remove(paths: &Paths, requested: &[String]) -> Result<EditReport> {
     Ok(EditReport {
         changed,
         unchanged,
+        manifest: Some(manifest_written),
+        lock: None,
+        lock_changes: Vec::new(),
+        stored: Vec::new(),
         applied: Some(applied),
         failures,
     })
@@ -186,22 +216,38 @@ fn confirm_available(
     failures: &mut Failures,
 ) -> Result<()> {
     if source.transport.is_local() {
-        let root = crate::fetch::local_root(source)?;
+        // `add` and `remove` name this source outright, so an absent path is fatal
+        // here even though `apply` skips it.
+        let root = crate::fetch::local_root(source)?.ok_or_else(|| {
+            Error::Configuration(format!(
+                "source `{}`: {} does not exist",
+                source.source_id,
+                source.transport.url()
+            ))
+        })?;
         let discovery = skill::discover(&root, source.dir.as_deref())?;
         for skill in skills {
-            if discovery.get(skill).is_none() {
-                return Err(Error::Configuration(format!(
-                    "`{}` was not found in {}",
-                    namespaced(&source.source_id, skill),
-                    root.display()
-                )));
+            if discovery.get(skill).is_some() {
+                continue;
             }
+            let name = namespaced(&source.source_id, skill);
+            return Err(Error::Configuration(
+                match discovery
+                    .invalid
+                    .iter()
+                    .find(|invalid| &invalid.name == skill)
+                {
+                    Some(invalid) => format!("`{name}`: {}", invalid.reason),
+                    None => format!("`{name}` was not found in {}", root.display()),
+                },
+            ));
         }
         return Ok(());
     }
 
     let previous = lock.sources.get(&source.source_id);
     let wanted: Vec<String> = skills.to_vec();
+    let mut staging = Failures::new();
     let locked = update::stage_selection(
         &update::Staging {
             source,
@@ -210,17 +256,27 @@ fn confirm_available(
             selects: &|name| wanted.iter().any(|skill| skill == name),
             required: &wanted,
         },
-        failures,
+        &mut staging,
     )?;
 
     for skill in skills {
         if !locked.skills.contains_key(skill) {
-            return Err(Error::Configuration(format!(
-                "`{}` was not found in {}",
-                namespaced(&source.source_id, skill),
-                source.transport.url()
-            )));
+            // Staging explains a skill it found but could not use; "not found"
+            // would hide that reason.
+            let reasons: Vec<&str> = staging.iter().collect();
+            return Err(Error::Configuration(if reasons.is_empty() {
+                format!(
+                    "`{}` was not found in {}",
+                    namespaced(&source.source_id, skill),
+                    source.transport.url()
+                )
+            } else {
+                reasons.join("; ")
+            }));
         }
+    }
+    for failure in staging.iter() {
+        failures.push(failure);
     }
 
     let entry = staged
@@ -292,8 +348,9 @@ mod tests {
         fs::rename(&home.paths.manifest, &repo).unwrap();
         std::os::unix::fs::symlink(&repo, &home.paths.manifest).unwrap();
 
-        add(&home.paths, &["me-tdd".to_string()]).unwrap();
+        let report = add(&home.paths, &["me-tdd".to_string()]).unwrap();
 
+        assert_eq!(report.manifest, Some(repo.clone()));
         assert!(
             fs::symlink_metadata(&home.paths.manifest)
                 .unwrap()
@@ -370,6 +427,23 @@ mod tests {
         let report = add(&home.paths, &["mp-tdd".to_string()]).unwrap();
 
         assert_eq!(report.changed, ["mp-tdd"]);
+        assert_eq!(
+            report.manifest.as_deref(),
+            Some(home.paths.manifest.as_path())
+        );
+        assert_eq!(report.lock.as_deref(), Some(home.paths.lock.as_path()));
+        let mp = &report.lock_changes[0];
+        assert!(matches!(mp.skills["tdd"], crate::change::Change::Added(_)));
+        assert!(matches!(
+            mp.skills["handoff"],
+            crate::change::Change::Unchanged(_)
+        ));
+        let stored: Vec<&str> = report
+            .stored
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(stored, ["mp-tdd"]);
         let lock = Lock::read(&home.paths.lock).unwrap();
         assert!(lock.skill("mp", "handoff").is_some());
         assert!(lock.skill("mp", "tdd").is_some());
@@ -390,11 +464,16 @@ mod tests {
     #[test]
     fn remove_deselects_and_undeploys() {
         let home = local_home(&["codemode", "tdd"], "\"codemode\", \"tdd\"");
-        apply::run(&home.paths).unwrap();
+        apply::run(&home.paths, apply::Network::Offline).unwrap();
 
         let report = remove(&home.paths, &["me-tdd".to_string()]).unwrap();
 
         assert_eq!(report.changed, ["me-tdd"]);
+        assert_eq!(
+            report.manifest.as_deref(),
+            Some(home.paths.manifest.as_path())
+        );
+        assert_eq!(report.lock, None);
         assert!(
             fs::read_to_string(&home.paths.manifest)
                 .unwrap()
@@ -437,8 +516,8 @@ mod tests {
     #[test]
     fn selections_must_be_namespaced() {
         assert!(parse_selection("handoff").is_err());
-        assert!(parse_selection(":handoff").is_err());
-        assert!(parse_selection("mp:").is_err());
+        assert!(parse_selection("-handoff").is_err());
+        assert!(parse_selection("mp-").is_err());
         assert_eq!(
             parse_selection("mp-handoff").unwrap(),
             Selection {

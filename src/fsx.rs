@@ -12,7 +12,8 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// Writes `contents` to a temporary sibling, then renames it over `path`.
 /// The contents reach the disk before the rename and the rename before the
 /// return, so a crash leaves the old file or the new one, never an empty one.
-pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+/// Returns the file written: `path` with any symlink chain followed.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<PathBuf> {
     let path = &resolve_symlinks(path)?;
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -27,7 +28,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         .map_err(|error| crate::error::Error::io(path, error.error))?;
     fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
-        .at(parent)
+        .at(parent)?;
+    Ok(path.clone())
 }
 
 /// Follows a symlink chain to the path that holds the content.
@@ -152,7 +154,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &hop).unwrap();
         std::os::unix::fs::symlink("hop", &link).unwrap();
 
-        write_atomic(&link, b"second").unwrap();
+        assert_eq!(write_atomic(&link, b"second").unwrap(), target);
 
         assert!(
             fs::symlink_metadata(&link)

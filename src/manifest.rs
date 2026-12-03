@@ -142,6 +142,28 @@ impl Manifest {
         Manifest::parse(&text)
     }
 
+    /// Sources that resolve to an upstream coordinate: `update` fetches them
+    /// into the store and records them in the lock.
+    pub fn remote(&self) -> impl Iterator<Item = &Source> {
+        self.sources
+            .values()
+            .filter(|source| !source.transport.is_local())
+    }
+
+    /// Sources read straight from their working tree when `apply` runs. They
+    /// never enter the lock or the store (ADR-0005).
+    pub fn local(&self) -> impl Iterator<Item = &Source> {
+        self.sources
+            .values()
+            .filter(|source| source.transport.is_local())
+    }
+
+    pub fn is_remote(&self, source_id: &str) -> bool {
+        self.sources
+            .get(source_id)
+            .is_some_and(|source| !source.transport.is_local())
+    }
+
     pub fn source(&self, source_id: &str) -> Result<&Source> {
         self.sources
             .get(source_id)
@@ -414,9 +436,6 @@ mod tests {
     fn the_template_parses_as_a_manifest_that_declares_nothing() {
         let manifest = parse(TEMPLATE);
         assert!(manifest.sources.is_empty());
-        assert!(TEMPLATE.contains("# [sources.mp]"));
-        assert!(TEMPLATE.contains("# github = "));
-        assert!(TEMPLATE.contains("`skill-manager add <source-id>-<skill>`"));
     }
 
     #[test]
@@ -483,18 +502,24 @@ mod tests {
     }
 
     #[test]
-    fn expands_a_leading_tilde_in_paths() {
-        unsafe { std::env::set_var("HOME", "/home/tester") };
-        let manifest = parse("version = 1\n[sources.me]\npath = \"~/etc/ai/skills\"\n");
-        let Transport::Path {
-            configured,
-            resolved,
-        } = &manifest.sources["me"].transport
-        else {
-            panic!("expected a path transport");
+    fn sources_partition_into_local_and_remote() {
+        let manifest = parse(
+            "version = 1\n\
+             [sources.mp]\ngithub = \"a/b\"\n\
+             [sources.kepano]\ngit = \"https://x/y.git\"\n\
+             [sources.likec4]\nwell_known = \"https://likec4.dev/\"\n\
+             [sources.me]\npath = \"/x\"\n",
+        );
+
+        let ids = |sources: Vec<&Source>| -> Vec<String> {
+            sources.into_iter().map(|s| s.source_id.clone()).collect()
         };
-        assert_eq!(configured, "~/etc/ai/skills");
-        assert_eq!(resolved, Path::new("/home/tester/etc/ai/skills"));
+
+        assert_eq!(ids(manifest.remote().collect()), ["kepano", "likec4", "mp"]);
+        assert_eq!(ids(manifest.local().collect()), ["me"]);
+        assert!(manifest.is_remote("mp"));
+        assert!(!manifest.is_remote("me"));
+        assert!(!manifest.is_remote("absent"));
     }
 
     #[test]

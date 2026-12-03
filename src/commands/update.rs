@@ -4,18 +4,23 @@ use crate::commands::apply::{self, ApplyReport};
 use crate::error::{Error, Failures, Result};
 use crate::fetch;
 use crate::generate::namespaced;
-use crate::lock::{Lock, LockedSkill, LockedSource};
+use crate::lock::{self, Lock, LockedSkill, LockedSource, SourceDiff};
 use crate::manifest::{Manifest, Source};
 use crate::paths::Paths;
 use crate::skill::{self, Discovery};
 use crate::store::Store;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub struct UpdateReport {
     pub updated: Vec<String>,
-    /// One line per skill whose lock entry changed.
-    pub changes: Vec<String>,
+    /// The lock file that was rewritten.
+    pub lock: PathBuf,
+    /// Updated sources, plus any other source whose lock entries changed.
+    pub changes: Vec<SourceDiff>,
+    /// New store entries, by the namespaced skill they hold.
+    pub stored: Vec<(String, PathBuf)>,
     pub applied: Option<ApplyReport>,
     pub failures: Failures,
 }
@@ -40,10 +45,16 @@ pub fn run(paths: &Paths, source_id: Option<&str>, no_apply: bool) -> Result<Upd
         staged.insert(source.source_id.clone(), locked);
     }
 
-    let before = previous.clone();
-    let lock = merge(&manifest, previous, staged, source_id);
-    lock.write(&paths.lock)?;
-    let changes = describe_changes(&before, &lock, &selected);
+    let lock = merge(&manifest, previous.clone(), staged, source_id);
+    let written = lock.write(&paths.lock)?;
+    let updated: Vec<String> = selected
+        .iter()
+        .map(|source| source.source_id.clone())
+        .collect();
+    let changes = lock::diff(&previous, &lock)
+        .into_iter()
+        .filter(|source| source.changed() || updated.contains(&source.source_id))
+        .collect();
 
     let unlockable = unlockable_selections(&manifest, &lock);
     for missing in &unlockable {
@@ -55,7 +66,12 @@ pub fn run(paths: &Paths, source_id: Option<&str>, no_apply: bool) -> Result<Upd
     let applied = if no_apply || !unlockable.is_empty() {
         None
     } else {
-        Some(apply::run_with(paths, &manifest, &lock)?)
+        Some(apply::run_with(
+            paths,
+            &manifest,
+            &lock,
+            apply::Network::Allowed,
+        )?)
     };
     if let Some(report) = &applied {
         for failure in report.failures.iter() {
@@ -64,63 +80,51 @@ pub fn run(paths: &Paths, source_id: Option<&str>, no_apply: bool) -> Result<Upd
     }
 
     Ok(UpdateReport {
-        updated: selected
-            .iter()
-            .map(|source| source.source_id.clone())
-            .collect(),
+        updated,
+        lock: written,
         changes,
+        stored: stored_entries(&store, &lock),
         applied,
         failures,
     })
 }
 
-/// What resolving the selected sources did to each skill's lock entry.
-fn describe_changes(before: &Lock, after: &Lock, selected: &[&Source]) -> Vec<String> {
-    let none = BTreeMap::new();
-    let mut changes = Vec::new();
-    for source in selected {
-        let source_id = &source.source_id;
-        let old = before.sources.get(source_id).map_or(&none, |s| &s.skills);
-        let new = after.sources.get(source_id).map_or(&none, |s| &s.skills);
-        for (skill, entry) in new {
-            let name = namespaced(source_id, skill);
-            let to = fetch::short_coordinate(&entry.coordinate);
-            match old.get(skill) {
-                None => changes.push(format!("{name}: added at {to}")),
-                Some(previous) if previous == entry => {}
-                Some(previous) if previous.coordinate == entry.coordinate => {
-                    changes.push(format!("{name}: content changed at {to}"));
-                }
-                Some(previous) => changes.push(format!(
-                    "{name}: {} -> {to}",
-                    fetch::short_coordinate(&previous.coordinate)
-                )),
-            }
-        }
-        for name in old.keys().filter(|name| !new.contains_key(*name)) {
-            changes.push(format!("{}: removed", namespaced(source_id, name)));
+/// Names each entry `store` added after the skills in `lock` that hold it.
+pub(crate) fn stored_entries(store: &Store, lock: &Lock) -> Vec<(String, PathBuf)> {
+    let mut entries = Vec::new();
+    for digest in store.added() {
+        let path = store.path_for(&digest);
+        let holders: Vec<String> = lock
+            .sources
+            .iter()
+            .flat_map(|(source_id, source)| {
+                source
+                    .skills
+                    .iter()
+                    .filter(|(_, skill)| skill.digest == digest.to_string())
+                    .map(move |(name, _)| namespaced(source_id, name))
+            })
+            .collect();
+        if holders.is_empty() {
+            entries.push((digest.to_string(), path));
+        } else {
+            entries.extend(holders.into_iter().map(|name| (name, path.clone())));
         }
     }
-    changes
+    entries
 }
 
 fn select_sources<'a>(manifest: &'a Manifest, source_id: Option<&str>) -> Result<Vec<&'a Source>> {
-    match source_id {
-        None => Ok(manifest
-            .sources
-            .values()
-            .filter(|s| !s.transport.is_local())
-            .collect()),
-        Some(source_id) => {
-            let source = manifest.source(source_id)?;
-            if source.transport.is_local() {
-                return Err(Error::Configuration(format!(
-                    "source `{source_id}` is a local path; it is read directly by `apply`"
-                )));
-            }
-            Ok(vec![source])
-        }
+    let Some(source_id) = source_id else {
+        return Ok(manifest.remote().collect());
+    };
+    let source = manifest.source(source_id)?;
+    if !manifest.is_remote(source_id) {
+        return Err(Error::Configuration(format!(
+            "source `{source_id}` is a local path; it is read directly by `apply`"
+        )));
     }
+    Ok(vec![source])
 }
 
 /// What one source is staged against.
@@ -309,12 +313,7 @@ fn merge(
 ) -> Lock {
     let mut sources = previous.sources;
     if source_id.is_none() {
-        sources.retain(|source_id, _| {
-            manifest
-                .sources
-                .get(source_id)
-                .is_some_and(|source| !source.transport.is_local())
-        });
+        sources.retain(|source_id, _| manifest.is_remote(source_id));
     }
     sources.extend(staged);
     if source_id.is_none() {
@@ -331,10 +330,7 @@ fn merge(
 
 fn unlockable_selections(manifest: &Manifest, lock: &Lock) -> Vec<String> {
     let mut missing = Vec::new();
-    for source in manifest.sources.values() {
-        if source.transport.is_local() {
-            continue;
-        }
+    for source in manifest.remote() {
         for selected in source.skills.iter().flatten() {
             if lock.skill(&source.source_id, selected).is_none() {
                 missing.push(namespaced(&source.source_id, selected));
@@ -405,19 +401,18 @@ mod tests {
         crate::fsx::remove_tree(&home.paths.store).unwrap();
         let hydrated = crate::commands::hydrate::run(&home.paths).unwrap();
         assert!(hydrated.failures.is_empty(), "{:?}", hydrated.failures);
-        assert_eq!(hydrated.added, ["mp-solo"]);
+        let names: Vec<&str> = hydrated
+            .added
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["mp-solo"]);
     }
 
-    /// `update` used to print only the source IDs it resolved. Each skill
-    /// whose lock entry changed is now listed with where it moved from and to.
     #[test]
-    fn reports_what_each_update_did_to_every_skill() {
+    fn reports_store_entries_only_when_they_are_new() {
         let home = home();
-        let upstream = git_origin(&[
-            ("handoff/SKILL.md", &skill_text("handoff", "one\n")),
-            ("tdd/SKILL.md", &skill_text("tdd", "one\n")),
-            ("steady/SKILL.md", &skill_text("steady", "one\n")),
-        ]);
+        let upstream = git_origin(&[("handoff/SKILL.md", &skill_text("handoff", "body\n"))]);
         write_manifest(
             &home,
             &format!(
@@ -425,44 +420,13 @@ mod tests {
                 upstream.path().display()
             ),
         );
-        let short = |home: &Home, skill: &str| {
-            let lock = Lock::read(&home.paths.lock).unwrap();
-            fetch::short_coordinate(&lock.skill("mp", skill).unwrap().coordinate)
-        };
-
         let first = run(&home.paths, None, true).unwrap();
-        let old = short(&home, "handoff");
-        assert_eq!(
-            first.changes,
-            [
-                format!("mp-handoff: added at {old}"),
-                format!("mp-steady: added at {old}"),
-                format!("mp-tdd: added at {old}"),
-            ]
-        );
-
-        fs::remove_dir_all(upstream.path().join("tdd")).unwrap();
-        git_commit(
-            &upstream,
-            &[
-                ("handoff/SKILL.md", &skill_text("handoff", "two\n")),
-                ("wizard/SKILL.md", &skill_text("wizard", "one\n")),
-            ],
-        );
+        let digest = &Lock::read(&home.paths.lock).unwrap().sources["mp"].skills["handoff"].digest;
+        let expected =
+            Store::new(&home.paths.store).path_for(&crate::tree::Digest::parse(digest).unwrap());
+        assert_eq!(first.stored, [("mp-handoff".to_string(), expected)]);
         let second = run(&home.paths, None, true).unwrap();
-        let new = short(&home, "handoff");
-        assert_ne!(old, new);
-        assert_eq!(
-            second.changes,
-            [
-                format!("mp-handoff: {old} -> {new}"),
-                format!("mp-steady: {old} -> {new}"),
-                format!("mp-wizard: added at {new}"),
-                "mp-tdd: removed".to_string(),
-            ]
-        );
-
-        assert!(run(&home.paths, None, true).unwrap().changes.is_empty());
+        assert!(second.stored.is_empty(), "{:?}", second.stored);
     }
 
     #[test]
@@ -645,7 +609,8 @@ mod tests {
             &home,
             "version = 1\n[sources.me]\npath = \"{home}/etc/ai/skills\"\n",
         );
-        assert!(run(&home.paths, Some("me"), false).is_err());
+        let error = run(&home.paths, Some("me"), false).unwrap_err().to_string();
+        assert!(error.contains("is a local path"), "{error}");
     }
 
     #[test]

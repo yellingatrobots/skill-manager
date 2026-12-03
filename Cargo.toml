@@ -1,7 +1,10 @@
 [package]
 name = "skill-manager"
-version = "0.2.25"
+version = "0.2.26"
 edition = "2024"
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

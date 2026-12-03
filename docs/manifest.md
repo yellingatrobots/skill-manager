@@ -54,6 +54,13 @@ A `path` is absolute or starts with `~/`, which is expanded; a relative path is
 an error, because it would name a different directory depending on where the
 command runs. Environment-variable interpolation is not supported.
 
+A `path` that does not exist is not an error: the source contributes no skills,
+`apply` and `verify` report that they skipped it, and both still exit zero. One
+manifest is shared across machines, and a local directory need not exist on all
+of them. A `path` that exists but is not a directory is a manifest mistake and
+aborts. `add` and `remove` name a source outright, so an absent `path` is fatal
+there.
+
 ## Validation
 
 A malformed manifest aborts the command before deployment. A discovered skill
@@ -62,8 +69,10 @@ must be a directory containing `SKILL.md` with frontmatter `name` and
 `^[a-z0-9]+(-[a-z0-9]+)*$` — the deployed `<source-id>-<skill>` has to satisfy it
 too. A git or github source whose root is itself a skill names that skill for
 the repository — the last segment of its URL, without `.git` — and a name may
-appear only once within a source (ADR-0014). Invalid individual skills are
-reported and skipped; valid skills continue and the command exits non-zero. The same applies to a skill whose `metadata:`
-block is not a plain key-value map, already defines one of the `sm-` keys this
-tool injects, or whose deployed `<source-id>-<skill>` would exceed the spec's
-64-character limit (ADR-0013).
+appear only once within a source (ADR-0016). Invalid individual skills are
+reported and skipped; valid skills continue and the command exits non-zero. The
+same applies to a skill whose `metadata:` value is not a map, already defines
+one of the `sm-` keys this tool injects, or whose deployed
+`<source-id>-<skill>` would exceed the spec's 64-character limit (ADR-0013). A
+`metadata:` map may be written inline (`{...}`) and may hold nested values;
+those are kept as written (ADR-0015).

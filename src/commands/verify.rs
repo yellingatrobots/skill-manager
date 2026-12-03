@@ -16,6 +16,7 @@ use std::fs;
 pub struct VerifyReport {
     pub checked: usize,
     pub problems: Failures,
+    pub skipped: Vec<String>,
 }
 
 pub fn run(paths: &Paths) -> Result<VerifyReport> {
@@ -41,6 +42,7 @@ pub fn run(paths: &Paths) -> Result<VerifyReport> {
             return Ok(VerifyReport {
                 checked: 0,
                 problems,
+                skipped: Vec::new(),
             });
         }
         Err(error) => return Err(error),
@@ -64,6 +66,7 @@ pub fn run(paths: &Paths) -> Result<VerifyReport> {
     Ok(VerifyReport {
         checked: expected_names.len(),
         problems,
+        skipped: plan.skipped,
     })
 }
 
@@ -279,7 +282,7 @@ mod tests {
             &home,
             "version = 1\n[sources.me]\npath = \"{home}/etc/ai/skills\"\n",
         );
-        apply::run(&home.paths).unwrap();
+        apply::run(&home.paths, apply::Network::Offline).unwrap();
         home
     }
 

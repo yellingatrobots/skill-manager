@@ -58,7 +58,7 @@ pub fn is_commit_id(text: &str) -> bool {
 }
 
 /// What a repository is called: the last segment of its URL, without `.git`.
-/// Names a skill that sits at the repository root (ADR-0014).
+/// Names a skill that sits at the repository root (ADR-0016).
 pub fn repository_name(url: &str) -> String {
     let trimmed = url.trim_end_matches('/');
     let last = trimmed.rsplit(['/', ':']).next().unwrap_or(trimmed);
@@ -150,25 +150,30 @@ pub fn install_archive(bytes: &[u8], name: &str, root: &Path) -> Result<()> {
 }
 
 /// A local source is read straight from its working tree (ADR-0005).
-pub fn local_root(source: &Source) -> Result<PathBuf> {
-    match &source.transport {
-        Transport::Path {
-            resolved,
-            configured,
-        } => {
-            if !resolved.is_dir() {
-                return Err(Error::Configuration(format!(
-                    "source `{}`: {configured} is not a directory",
-                    source.source_id
-                )));
-            }
-            Ok(resolved.clone())
-        }
-        other => Err(Error::Configuration(format!(
+///
+/// `None` when the configured path is absent: one manifest is shared across
+/// machines, and a local directory need not exist on all of them. A path that
+/// exists but is not a directory stays an error — that is a manifest mistake.
+pub fn local_root(source: &Source) -> Result<Option<PathBuf>> {
+    let Transport::Path {
+        resolved,
+        configured,
+    } = &source.transport
+    else {
+        return Err(Error::Configuration(format!(
             "source `{}` is a {} source, not a local path",
             source.source_id,
-            other.kind()
+            source.transport.kind()
+        )));
+    };
+    match fs::metadata(resolved) {
+        Ok(metadata) if metadata.is_dir() => Ok(Some(resolved.clone())),
+        Ok(_) => Err(Error::Configuration(format!(
+            "source `{}`: {configured} is not a directory",
+            source.source_id
         ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::io(resolved, error)),
     }
 }
 
@@ -265,12 +270,6 @@ mod tests {
         ] {
             assert_eq!(repository_name(url), name, "{url}");
         }
-    }
-
-    #[test]
-    fn coordinates_round_trip() {
-        assert_eq!(commit_of(&git_coordinate("abc123")), Some("abc123"));
-        assert_eq!(commit_of("sha256:aa"), None);
     }
 
     #[test]

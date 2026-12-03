@@ -146,7 +146,7 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<TreeFile>) -> Result<()> {
     let entries = fs::read_dir(dir).at(dir)?;
     for entry in entries {
         let entry = entry.at(dir)?;
-        // Version-control state is never skill content (ADR-0015).
+        // Version-control state is never skill content (ADR-0017).
         if entry.file_name() == GIT_ENTRY {
             continue;
         }
@@ -297,17 +297,14 @@ mod tests {
     }
 
     #[test]
-    fn symlinks_are_rejected() {
-        let dir = fixture(&[("SKILL.md", "body")]);
-        std::os::unix::fs::symlink(dir.path().join("SKILL.md"), dir.path().join("link.md"))
+    fn symlinks_to_files_and_directories_are_rejected() {
+        let file = fixture(&[("SKILL.md", "body")]);
+        std::os::unix::fs::symlink(file.path().join("SKILL.md"), file.path().join("link.md"))
             .unwrap();
-        assert!(Tree::read(dir.path()).is_err());
-    }
+        assert!(Tree::read(file.path()).is_err());
 
-    #[test]
-    fn symlinked_directories_are_rejected() {
         let dir = fixture(&[("SKILL.md", "body"), ("ref/one.md", "one")]);
-        std::os::unix::fs::symlink(dir.path().join("ref"), dir.path().join("source_id")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("ref"), dir.path().join("linked")).unwrap();
         assert!(Tree::read(dir.path()).is_err());
     }
 
