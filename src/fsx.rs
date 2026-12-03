@@ -2,6 +2,7 @@
 
 use crate::error::{Error, IoContext, Result};
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -9,16 +10,24 @@ use std::path::{Path, PathBuf};
 const MAX_SYMLINK_HOPS: usize = 40;
 
 /// Writes `contents` to a temporary sibling, then renames it over `path`.
+/// The contents reach the disk before the rename and the rename before the
+/// return, so a crash leaves the old file or the new one, never an empty one.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let path = &resolve_symlinks(path)?;
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(parent).at(parent)?;
-    let temporary = tempfile::NamedTempFile::new_in(parent).at(parent)?;
-    fs::write(temporary.path(), contents).at(temporary.path())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).at(parent)?;
+    temporary.write_all(contents).at(temporary.path())?;
+    temporary.as_file().sync_all().at(temporary.path())?;
     temporary
         .persist(path)
         .map_err(|error| crate::error::Error::io(path, error.error))?;
-    Ok(())
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .at(parent)
 }
 
 /// Follows a symlink chain to the path that holds the content.
