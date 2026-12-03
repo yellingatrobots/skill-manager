@@ -107,6 +107,13 @@ fn add_remote(source: &Source, lock: &Lock, store: &Store, plan: &mut Plan) -> R
         if !source.selects(name) {
             continue;
         }
+        // The name becomes a directory in the generation.
+        if !skill::is_valid_name(name) {
+            return Err(Error::Lock(format!(
+                "source `{}` locks `{name}`, which is not a valid skill name",
+                source.source_id
+            )));
+        }
         let digest = Digest::parse(&entry.digest).ok_or_else(|| {
             Error::Lock(format!(
                 "`{}` has an unusable digest",
@@ -197,5 +204,8 @@ fn read_doc(tree: &Tree) -> std::result::Result<SkillDoc, String> {
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("{SKILL_FILE} is missing"))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{SKILL_FILE} is not valid UTF-8"))?;
-    SkillDoc::parse(&text).map_err(|error| error.to_string())
+    let doc = SkillDoc::parse(&text).map_err(|error| error.to_string())?;
+    // Discovery checked this when the skill was locked; the store may predate it.
+    skill::check_injectable(&doc)?;
+    Ok(doc)
 }

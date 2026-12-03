@@ -288,6 +288,63 @@ mod tests {
         assert_eq!(report.deployed, ["mp-handoff"]);
     }
 
+    /// `update` never locks these, but the lock is a file and the store may
+    /// have been filled by an older version: `apply` checks what it deploys.
+    #[test]
+    fn refuses_a_locked_name_or_stored_skill_that_discovery_would_reject() {
+        let home = home();
+        let digest = store_skill(&home, "handoff", "body\n");
+        write_manifest(
+            &home,
+            "version = 1\n[sources.mp]\ngithub = \"mattpocock/skills\"\n",
+        );
+        let url = "https://github.com/mattpocock/skills.git";
+        write_lock(
+            &home,
+            &lock_toml(
+                "mp",
+                "github",
+                url,
+                None,
+                &[("\"../out\"", "x", "git:abc", &digest)],
+            )
+            .replace("upstream_name = \"\"../out\"\"", "upstream_name = \"out\""),
+        );
+        let error = run(&home.paths).unwrap_err();
+        assert!(matches!(error, crate::error::Error::Lock(_)), "{error}");
+        assert!(error.to_string().contains("not a valid skill name"));
+        assert!(!home.paths.current.exists());
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let claimed = "---\nname: claimed\ndescription: d\nmetadata:\n  sm-digest: forged\n---\n";
+        fs::write(temp.path().join("SKILL.md"), claimed).unwrap();
+        let claimed = Store::new(&home.paths.store)
+            .insert(&crate::tree::Tree::read(temp.path()).unwrap())
+            .unwrap()
+            .to_string();
+        write_lock(
+            &home,
+            &lock_toml(
+                "mp",
+                "github",
+                url,
+                None,
+                &[
+                    ("claimed", "claimed", "git:abc", &claimed),
+                    ("handoff", "handoff", "git:abc", &digest),
+                ],
+            ),
+        );
+        let report = run(&home.paths).unwrap();
+        assert_eq!(report.deployed, ["mp-handoff"]);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.starts_with("mp-claimed:") && failure.contains("sm-digest"))
+        );
+    }
+
     #[test]
     fn fails_loudly_when_the_store_entry_is_missing() {
         let home = home();

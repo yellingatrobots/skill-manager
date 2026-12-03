@@ -35,7 +35,7 @@ pub struct Skill {
 
 /// Provenance is injected into `metadata`, so that key must be a plain map we
 /// can extend, and it must not already claim one of our keys (ADR-0013).
-fn check_injectable(doc: &SkillDoc) -> std::result::Result<(), String> {
+pub fn check_injectable(doc: &SkillDoc) -> std::result::Result<(), String> {
     let metadata = crate::generate::METADATA;
     if !doc.frontmatter.is_extensible_map(metadata) {
         return Err(format!(
