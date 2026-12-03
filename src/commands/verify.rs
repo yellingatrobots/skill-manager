@@ -29,7 +29,22 @@ pub fn run(paths: &Paths) -> Result<VerifyReport> {
     }
     verify_store(&manifest, &lock, &store, &mut problems);
 
-    let plan = plan::build(&manifest, &lock, &store)?;
+    let plan = match plan::build(&manifest, &lock, &store) {
+        Ok(plan) => plan,
+        // Without the store there is no expected generation to compare against.
+        Err(Error::MissingStoreEntry(_)) => {
+            assert!(
+                !problems.is_empty(),
+                "a missing store entry is reported by verify_store"
+            );
+            problems.push("the deployed tree was not checked: the store is incomplete");
+            return Ok(VerifyReport {
+                checked: 0,
+                problems,
+            });
+        }
+        Err(error) => return Err(error),
+    };
     for failure in plan.failures.iter() {
         problems.push(failure);
     }
@@ -217,6 +232,41 @@ mod tests {
     use crate::commands::testing::*;
     use crate::commands::update;
     use crate::fsx;
+
+    /// A fresh machine has the lock and no store. `verify` used to abort on the
+    /// first missing entry and print nothing it had already found.
+    #[test]
+    fn an_incomplete_store_is_reported_entry_by_entry() {
+        let home = home();
+        let absent = [
+            format!("sha256:{}", "b".repeat(64)),
+            format!("sha256:{}", "c".repeat(64)),
+        ];
+        write_manifest(&home, "version = 1\n[sources.mp]\ngithub = \"o/r\"\n");
+        write_lock(
+            &home,
+            &lock_toml(
+                "mp",
+                "github",
+                "https://github.com/o/r.git",
+                None,
+                &[
+                    ("handoff", "handoff", "git:abc", &absent[0]),
+                    ("tdd", "tdd", "git:abc", &absent[1]),
+                ],
+            ),
+        );
+
+        let report = run(&home.paths).unwrap();
+
+        let problems: Vec<&str> = report.problems.iter().collect();
+        assert_eq!(report.checked, 0);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].starts_with("mp-handoff: store entry"));
+        assert!(problems[0].contains("skill-manager hydrate"));
+        assert!(problems[1].starts_with("mp-tdd: store entry"));
+        assert!(problems[2].contains("store is incomplete"));
+    }
 
     fn local_home() -> Home {
         let home = home();
