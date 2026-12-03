@@ -56,9 +56,13 @@ pub fn replace_symlink_atomic(link: &Path, target: &Path) -> Result<()> {
     fs::rename(&staged, link).at(link)
 }
 
-/// Recursively makes a tree read-only, deepest entries first.
+/// Recursively makes a tree read-only, deepest entries first. A symlink is
+/// left alone: changing its mode would change its target's.
 pub fn make_read_only(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path).at(path)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
     if metadata.is_dir() {
         for entry in fs::read_dir(path).at(path)? {
             make_read_only(&entry.at(path)?.path())?;
@@ -70,9 +74,13 @@ pub fn make_read_only(path: &Path) -> Result<()> {
     }
 }
 
-/// Restores write permission so a tree can be removed.
+/// Restores write permission so a tree can be removed. A symlink is left
+/// alone: changing its mode would change its target's.
 pub fn make_writable(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path).at(path)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
     if metadata.is_dir() {
         set_mode(path, metadata.permissions().mode() | 0o700)?;
         for entry in fs::read_dir(path).at(path)? {
@@ -203,6 +211,30 @@ mod tests {
 
         assert!(!link.exists());
         assert!(target.join("keep.md").exists());
+    }
+
+    /// `chmod` follows symlinks. A link inside a tree used to have its
+    /// target, outside the tree, made world-writable on removal.
+    #[test]
+    fn permission_walks_leave_symlink_targets_alone() {
+        let dir = TempDir::new().unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, "keep").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o600)).unwrap();
+        let mode = || fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("nested")).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("nested/link")).unwrap();
+
+        make_read_only(&tree).unwrap();
+        assert_eq!(mode(), 0o600);
+        make_writable(&tree).unwrap();
+        assert_eq!(mode(), 0o600);
+        remove_tree(&tree).unwrap();
+
+        assert!(!tree.exists());
+        assert_eq!(mode(), 0o600);
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
     }
 
     #[test]
