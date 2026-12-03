@@ -3,6 +3,7 @@
 use crate::error::{IoContext, Result};
 use crate::frontmatter::SkillDoc;
 use crate::tree::Tree;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -97,17 +98,55 @@ pub fn discover(root: &Path, dir: Option<&str>) -> Result<Discovery> {
             std::io::Error::new(std::io::ErrorKind::NotFound, "source directory not found"),
         ));
     }
+    let mut locations = Vec::new();
     if start.join(SKILL_FILE).is_file() {
-        collect_skill(&start, &mut discovery);
+        collect_skill(&start, &mut discovery, &mut locations);
     } else {
-        walk(&start, &mut discovery)?;
+        walk(&start, &mut discovery, &mut locations)?;
     }
+    reject_duplicate_names(&start, &mut discovery, &locations);
     discovery.skills.sort_by(|a, b| a.name.cmp(&b.name));
     discovery.invalid.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(discovery)
 }
 
-fn walk(dir: &Path, discovery: &mut Discovery) -> Result<()> {
+/// A skill's identity is its directory name, so two directories with one name
+/// are one identity with two contents: neither is deployed.
+fn reject_duplicate_names(
+    start: &Path,
+    discovery: &mut Discovery,
+    locations: &[(String, PathBuf)],
+) {
+    let mut by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (name, path) in locations {
+        let shown = path.strip_prefix(start).unwrap_or(path);
+        by_name
+            .entry(name)
+            .or_default()
+            .push(shown.display().to_string());
+    }
+    for (name, mut paths) in by_name {
+        if paths.len() < 2 {
+            continue;
+        }
+        paths.sort();
+        discovery.skills.retain(|skill| skill.name != name);
+        discovery.invalid.retain(|invalid| invalid.name != name);
+        discovery.invalid.push(InvalidSkill {
+            name: name.to_string(),
+            reason: format!(
+                "more than one directory is named `{name}`: {}",
+                paths.join(", ")
+            ),
+        });
+    }
+}
+
+fn walk(
+    dir: &Path,
+    discovery: &mut Discovery,
+    locations: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
     let mut children: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(dir).at(dir)? {
         let entry = entry.at(dir)?;
@@ -124,19 +163,20 @@ fn walk(dir: &Path, discovery: &mut Discovery) -> Result<()> {
 
     for child in children {
         if child.join(SKILL_FILE).is_file() {
-            collect_skill(&child, discovery);
+            collect_skill(&child, discovery, locations);
         } else {
-            walk(&child, discovery)?;
+            walk(&child, discovery, locations)?;
         }
     }
     Ok(())
 }
 
-fn collect_skill(path: &Path, discovery: &mut Discovery) {
+fn collect_skill(path: &Path, discovery: &mut Discovery, locations: &mut Vec<(String, PathBuf)>) {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    locations.push((name.clone(), path.to_path_buf()));
 
     match read_skill(&name, path) {
         Ok(skill) => discovery.skills.push(skill),
@@ -193,6 +233,40 @@ mod tests {
 
         assert_eq!(found.names(), ["handoff", "tdd"]);
         assert!(found.invalid.is_empty());
+    }
+
+    /// Both directories would deploy to `<source-id>-tdd`, so the name is
+    /// reported once and neither is offered, valid or not.
+    #[test]
+    fn directories_sharing_a_name_are_reported_and_neither_is_a_skill() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "a/tdd/SKILL.md", &skill_md("tdd"));
+        write(dir.path(), "b/tdd/SKILL.md", &skill_md("tdd"));
+        write(dir.path(), "c/dup/SKILL.md", &skill_md("dup"));
+        write(dir.path(), "d/dup/SKILL.md", "no frontmatter");
+        write(dir.path(), "a/handoff/SKILL.md", &skill_md("handoff"));
+
+        let found = discover(dir.path(), None).unwrap();
+
+        assert_eq!(found.names(), ["handoff"]);
+        let invalid: Vec<(&str, &str)> = found
+            .invalid
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.reason.as_str()))
+            .collect();
+        assert_eq!(
+            invalid,
+            [
+                (
+                    "dup",
+                    "more than one directory is named `dup`: c/dup, d/dup"
+                ),
+                (
+                    "tdd",
+                    "more than one directory is named `tdd`: a/tdd, b/tdd"
+                ),
+            ]
+        );
     }
 
     #[test]

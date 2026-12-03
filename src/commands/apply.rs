@@ -137,6 +137,31 @@ mod tests {
         );
     }
 
+    /// Two directories with one name used to be written into one deployed
+    /// directory, files from both mixed together.
+    #[test]
+    fn directories_sharing_a_name_are_reported_and_not_merged() {
+        let home = home();
+        write_skill(&home.path().join("etc/ai/skills/a/tdd"), "tdd", "from a\n");
+        write_skill(&home.path().join("etc/ai/skills/b/tdd"), "tdd", "from b\n");
+        write_skill(&home.path().join("etc/ai/skills/good"), "good", "body\n");
+        write_manifest(
+            &home,
+            "version = 1\n[sources.me]\npath = \"{home}/etc/ai/skills\"\n",
+        );
+
+        let report = run(&home.paths).unwrap();
+
+        assert_eq!(report.deployed, ["me-good"]);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.starts_with("me-tdd: more than one directory"))
+        );
+        assert!(!home.paths.targets[0].join("me-tdd").exists());
+    }
+
     #[test]
     fn reports_selected_skills_that_do_not_exist() {
         let home = home();

@@ -3,6 +3,7 @@
 use crate::error::{Error, Result};
 use crate::skill::{InvalidSkill, is_valid_name};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 pub const INDEX_PATH: &str = ".well-known/agent-skills/index.json";
 
@@ -77,7 +78,26 @@ pub fn parse_index(json: &str) -> Result<Index> {
             digest,
         });
     }
+    reject_duplicate_names(&mut index);
     Ok(index)
+}
+
+/// One name listed twice is one identity with two archives: neither is fetched.
+fn reject_duplicate_names(index: &mut Index) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &index.entries {
+        *counts.entry(entry.name.clone()).or_default() += 1;
+    }
+    for (name, count) in counts {
+        if count < 2 {
+            continue;
+        }
+        index.entries.retain(|entry| entry.name != name);
+        index.invalid.push(InvalidSkill {
+            reason: format!("the index lists `{name}` {count} times"),
+            name,
+        });
+    }
 }
 
 pub fn index_url(endpoint: &str) -> String {
@@ -177,6 +197,28 @@ mod tests {
             assert_eq!(index.invalid[0].name, hostile);
             assert!(index.invalid[0].reason.contains("not a valid skill name"));
         }
+    }
+
+    #[test]
+    fn a_name_listed_twice_is_reported_and_not_fetched() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let entry = |name: &str, url: &str| {
+            format!(r#"{{"name":"{name}","type":"archive","url":"{url}","digest":"{digest}"}}"#)
+        };
+        let json = format!(
+            r#"{{"skills":[{},{},{}]}}"#,
+            entry("dsl", "/one.tar.gz"),
+            entry("good", "/g.tar.gz"),
+            entry("dsl", "/two.tar.gz")
+        );
+
+        let index = parse_index(&json).unwrap();
+
+        let names: Vec<&str> = index.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["good"]);
+        assert_eq!(index.invalid.len(), 1);
+        assert_eq!(index.invalid[0].name, "dsl");
+        assert_eq!(index.invalid[0].reason, "the index lists `dsl` 2 times");
     }
 
     #[test]
