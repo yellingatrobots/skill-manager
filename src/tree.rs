@@ -356,10 +356,11 @@ mod tests {
 
         type Files = BTreeMap<String, (Vec<u8>, bool)>;
 
-        /// Directories are upper case and files lower, so no path is both.
+        /// Directory names end in `_` and file names cannot, so no path is
+        /// both, even on a case-insensitive filesystem (macOS).
         fn files() -> impl Strategy<Value = Files> {
             proptest::collection::btree_map(
-                "([A-Z]{1,2}/){0,2}[a-z]{1,4}",
+                "([a-z]{1,2}_/){0,2}[a-z]{1,4}",
                 (proptest::collection::vec(any::<u8>(), 0..24), any::<bool>()),
                 1..6,
             )
